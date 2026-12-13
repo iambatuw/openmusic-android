@@ -13,7 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Read-only access to publicly streamable Audius tracks. */
+/** Thin HTTP transport for Audius; JSON parsing and matching run in Rust NativeCore. */
 final class AudiusApi {
     private static final String BASE = "https://api.audius.co/v1/tracks";
 
@@ -62,9 +62,7 @@ final class AudiusApi {
         connection.setRequestProperty("Accept", "application/json");
         try {
             int status = connection.getResponseCode();
-            if (status != 200) {
-                throw new IOException("Audius returned HTTP " + status);
-            }
+            if (status != 200) throw new IOException("Audius returned HTTP " + status);
             StringBuilder body = new StringBuilder();
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(
                     connection.getInputStream(), StandardCharsets.UTF_8))) {
@@ -72,49 +70,58 @@ final class AudiusApi {
                 int count;
                 while ((count = reader.read(chunk)) != -1) {
                     body.append(chunk, 0, count);
-                    if (body.length() > 2_000_000) {
-                        throw new IOException("Audius response is too large");
-                    }
+                    if (body.length() > 2_000_000) throw new IOException("Audius response is too large");
                 }
             }
-            JSONArray items = new JSONObject(body.toString()).getJSONArray("data");
-            List<Track> tracks = new ArrayList<>();
-            for (int index = 0; index < items.length(); index++) {
-                JSONObject item = items.getJSONObject(index);
-                if (item.optBoolean("is_stream_gated")
-                        || !item.optBoolean("is_available", true)) {
-                    continue;
-                }
-                String id = item.optString("id");
-                String title = item.optString("title");
-                String artist = item.optJSONObject("user") == null ? ""
-                        : item.getJSONObject("user").optString("name");
-                if (id.isEmpty() || title.isEmpty()) {
-                    continue;
-                }
-                String permalink = item.optString("permalink");
-                String pageUrl = permalink.startsWith("/")
-                        ? "https://audius.co" + permalink : "https://audius.co";
-                String artworkUrl = "";
-                JSONObject artwork = item.optJSONObject("artwork");
-                if (artwork != null) {
-                    artworkUrl = artwork.optString("480x480", artwork.optString("150x150", ""));
-                }
-                int durationSec = item.optInt("duration", 0);
-                tracks.add(new Track(id, title, artist, pageUrl, artworkUrl, durationSec));
+            if (NativeCore.isLoaded()) {
+                return parseNormalizedList(NativeCore.parseAudiusTracksJson(body.toString()));
             }
-            return tracks;
+            return fallbackParse(body.toString());
         } finally {
             connection.disconnect();
         }
     }
 
+    static List<Track> parseNormalizedList(String jsonArray) throws Exception {
+        JSONArray items = new JSONArray(jsonArray);
+        List<Track> tracks = new ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.getJSONObject(i);
+            tracks.add(new Track(
+                    item.optString("id"),
+                    item.optString("title"),
+                    item.optString("artist"),
+                    item.optString("pageUrl", "https://audius.co"),
+                    item.optString("artworkUrl", ""),
+                    item.optInt("durationSec", 0),
+                    item.optString("streamUrl", "")));
+        }
+        return tracks;
+    }
+
+    private static List<Track> fallbackParse(String raw) throws Exception {
+        JSONArray items = new JSONObject(raw).getJSONArray("data");
+        List<Track> tracks = new ArrayList<>();
+        for (int index = 0; index < items.length(); index++) {
+            JSONObject item = items.getJSONObject(index);
+            if (item.optBoolean("is_stream_gated") || !item.optBoolean("is_available", true)) continue;
+            String id = item.optString("id");
+            String title = item.optString("title");
+            String artist = item.optJSONObject("user") == null ? "" : item.getJSONObject("user").optString("name");
+            if (id.isEmpty() || title.isEmpty()) continue;
+            String permalink = item.optString("permalink");
+            String pageUrl = permalink.startsWith("/") ? "https://audius.co" + permalink : "https://audius.co";
+            String artworkUrl = "";
+            JSONObject artwork = item.optJSONObject("artwork");
+            if (artwork != null) artworkUrl = artwork.optString("480x480", artwork.optString("150x150", ""));
+            tracks.add(new Track(id, title, artist, pageUrl, artworkUrl, item.optInt("duration", 0)));
+        }
+        return tracks;
+    }
+
     static MatchResult findMatches(SpotifyExport.Track source) throws Exception {
         String cleanTitle = NativeCore.safeCleanTitle(source.title);
         String cleanArtist = source.artist.trim();
-        String expectedTitle = SpotifyExport.normalize(cleanTitle);
-        String expectedArtist = SpotifyExport.normalize(cleanArtist);
-
         List<Track> candidates = load(cleanTitle + " " + cleanArtist);
         if (candidates.isEmpty() && !cleanTitle.equals(source.title.trim())) {
             candidates = load(source.title + " " + cleanArtist);
@@ -124,26 +131,13 @@ final class AudiusApi {
         for (Track candidate : candidates) {
             int rustScore = NativeCore.safeScoreMatch(
                     source.title, source.artist, candidate.title, candidate.artist);
-            if (rustScore >= 90) {
-                return new MatchResult(candidate, candidates);
-            }
+            if (rustScore >= 90) return new MatchResult(candidate, candidates);
             if (rustScore > bestScore) {
                 bestScore = rustScore;
                 best = candidate;
             }
-            if (rustScore < 0) {
-                String cTitle = SpotifyExport.normalize(fallbackCleanTitle(candidate.title));
-                String cArtist = SpotifyExport.normalize(candidate.artist);
-                if (cTitle.equals(expectedTitle)
-                        && (cArtist.equals(expectedArtist) || cArtist.contains(expectedArtist)
-                        || expectedArtist.contains(cArtist))) {
-                    return new MatchResult(candidate, candidates);
-                }
-            }
         }
-        if (best != null && bestScore >= 85) {
-            return new MatchResult(best, candidates);
-        }
+        if (best != null && bestScore >= 85) return new MatchResult(best, candidates);
         return new MatchResult(null, candidates);
     }
 

@@ -74,8 +74,8 @@ public final class MainActivity extends Activity {
     private boolean isPlayingNow = false;
 
     private AudiusApi.Track activeTrack = null;
+    private List<AudiusApi.Track> turkishTracks = new ArrayList<>();
     private List<AudiusApi.Track> trendingTracks = new ArrayList<>();
-    private List<AudiusApi.Track> turkishRadioTracks = new ArrayList<>();
     private List<AudiusApi.Track> searchResults = new ArrayList<>();
     private List<SpotifyExport.Track> imported = new ArrayList<>();
 
@@ -189,8 +189,8 @@ public final class MainActivity extends Activity {
 
         switchTab(Tab.HOME);
         headerBadge.setText(NativeCore.safeVersion() + " • Ad-Free");
+        loadTurkishMusic();
         loadTrending();
-        loadTurkishRadio();
         loadSavedImport();
         sendPlaybackAction(PlaybackService.ACTION_REQUEST_STATE);
     }
@@ -362,9 +362,32 @@ public final class MainActivity extends Activity {
                 new LinearLayout.LayoutParams(0, dp(52), 1f));
         contentContainer.addView(row2, r2Lp);
 
+        LayoutInflater inflater = LayoutInflater.from(this);
+
+        if (!turkishTracks.isEmpty()) {
+            addSectionHeader("Turkish Music");
+            HorizontalScrollView tScroll = new HorizontalScrollView(this);
+            tScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout tCarousel = new LinearLayout(this);
+            tCarousel.setOrientation(LinearLayout.HORIZONTAL);
+            int tCount = Math.min(12, turkishTracks.size());
+            for (int i = 0; i < tCount; i++) {
+                final int idx = i;
+                AudiusApi.Track t = turkishTracks.get(i);
+                View card = inflater.inflate(R.layout.item_trending_card, tCarousel, false);
+                ArtworkLoader.load(card.findViewById(R.id.cardArtwork), t.artworkUrl);
+                ((TextView) card.findViewById(R.id.cardTitle)).setText(t.title);
+                ((TextView) card.findViewById(R.id.cardArtist)).setText(t.artist);
+                card.setOnClickListener(v -> playQueue(turkishTracks, idx));
+                tCarousel.addView(card);
+            }
+            tScroll.addView(tCarousel);
+            contentContainer.addView(tScroll);
+        }
+
         if (trendingTracks.isEmpty()) {
             addSectionHeader("Trending on Audius");
-            addEmptyMessage("Loading trending tracks...");
+            addEmptyMessage("Loading tracks...");
             return;
         }
 
@@ -374,7 +397,6 @@ public final class MainActivity extends Activity {
         hScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout carousel = new LinearLayout(this);
         carousel.setOrientation(LinearLayout.HORIZONTAL);
-        LayoutInflater inflater = LayoutInflater.from(this);
         int topCount = Math.min(10, trendingTracks.size());
         for (int i = 0; i < topCount; i++) {
             final int idx = i;
@@ -388,27 +410,6 @@ public final class MainActivity extends Activity {
         }
         hScroll.addView(carousel);
         contentContainer.addView(hScroll);
-
-        if (!turkishRadioTracks.isEmpty()) {
-            addSectionHeader("Turkish Live Radio");
-            HorizontalScrollView rScroll = new HorizontalScrollView(this);
-            rScroll.setHorizontalScrollBarEnabled(false);
-            LinearLayout rCarousel = new LinearLayout(this);
-            rCarousel.setOrientation(LinearLayout.HORIZONTAL);
-            int rCount = Math.min(12, turkishRadioTracks.size());
-            for (int i = 0; i < rCount; i++) {
-                final int idx = i;
-                AudiusApi.Track t = turkishRadioTracks.get(i);
-                View card = inflater.inflate(R.layout.item_trending_card, rCarousel, false);
-                ArtworkLoader.load(card.findViewById(R.id.cardArtwork), t.artworkUrl);
-                ((TextView) card.findViewById(R.id.cardTitle)).setText(t.title);
-                ((TextView) card.findViewById(R.id.cardArtist)).setText(t.artist);
-                card.setOnClickListener(v -> playQueue(turkishRadioTracks, idx));
-                rCarousel.addView(card);
-            }
-            rScroll.addView(rCarousel);
-            contentContainer.addView(rScroll);
-        }
 
         addSectionHeader("Popular Tracks");
         addTrackRows(trendingTracks, null);
@@ -475,7 +476,7 @@ public final class MainActivity extends Activity {
         chipScroll.setPadding(0, dp(10), 0, 0);
         LinearLayout chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
-        String[] genres = {"Turkish", "Turkish Pop", "Electronic", "Hip-Hop", "Lo-Fi", "Rock", "Pop"};
+        String[] genres = {"Türkçe", "Türkçe Pop", "Türkçe Rap", "Anadolu Rock", "Electronic", "Hip-Hop", "Lo-Fi"};
         for (String g : genres) {
             TextView chip = makeChip(g, g.equalsIgnoreCase(lastSearchQuery), v -> {
                 lastSearchQuery = g;
@@ -874,17 +875,23 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void loadTurkishRadio() {
+    private void loadTurkishMusic() {
         worker.execute(() -> {
-            try {
-                List<AudiusApi.Track> stations = RadioApi.loadTurkishStations("");
-                runOnUiThread(() -> {
-                    if (isFinishing()) return;
-                    turkishRadioTracks = stations;
-                    if (currentTab == Tab.HOME) renderCurrentTab();
-                });
-            } catch (Exception ignored) {
+            List<AudiusApi.Track> combined = new ArrayList<>();
+            Set<String> seen = new LinkedHashSet<>();
+            for (String q : new String[]{"turkce", "turkish", "turkish pop"}) {
+                try {
+                    for (AudiusApi.Track t : AudiusApi.load(q)) {
+                        if (seen.add(t.id)) combined.add(t);
+                    }
+                } catch (Exception ignored) {
+                }
             }
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                turkishTracks = combined;
+                if (currentTab == Tab.HOME) renderCurrentTab();
+            });
         });
     }
 
@@ -900,10 +907,6 @@ public final class MainActivity extends Activity {
             List<AudiusApi.Track> combined = new ArrayList<>();
             try {
                 combined.addAll(AudiusApi.load(query));
-            } catch (Exception ignored) {
-            }
-            try {
-                combined.addAll(RadioApi.loadTurkishStations(query));
             } catch (Exception ignored) {
             }
             try {

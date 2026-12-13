@@ -9,18 +9,16 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-/** Extracts song names and playlist names from a user-selected Spotify account-data export. */
+/** Extracts ZIP entries and delegates Spotify JSON parsing to Rust NativeCore. */
 final class SpotifyExport {
     private static final int MAX_FILE_BYTES = 12_000_000;
     private static final int MAX_TOTAL_BYTES = 48_000_000;
     private static final int MAX_FILES = 500;
-    private static final int MAX_TRACKS = 20_000;
 
     static final class Track {
         final String title;
@@ -40,7 +38,7 @@ final class SpotifyExport {
         int first = buffered.read();
         int second = buffered.read();
         buffered.reset();
-        LinkedHashMap<String, Track> tracks = new LinkedHashMap<>();
+        List<String> docs = new ArrayList<>();
         if (first == 'P' && second == 'K') {
             int files = 0;
             int total = 0;
@@ -49,24 +47,25 @@ final class SpotifyExport {
                 while ((entry = zip.getNextEntry()) != null) {
                     if (++files > MAX_FILES) throw new IOException("Export contains too many files");
                     String name = entry.getName();
-                    name = name.substring(Math.max(name.lastIndexOf('/'),
-                            name.lastIndexOf('\\')) + 1);
+                    name = name.substring(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1);
                     if (!entry.isDirectory() && (name.equalsIgnoreCase("YourLibrary.json")
                             || name.matches("(?i)Playlist[0-9]*\\.json"))) {
                         byte[] bytes = readLimited(zip, MAX_FILE_BYTES);
                         total += bytes.length;
-                        if (total > MAX_TOTAL_BYTES) {
-                            throw new IOException("Export is too large");
-                        }
-                        parse(name, bytes, tracks);
+                        if (total > MAX_TOTAL_BYTES) throw new IOException("Export is too large");
+                        docs.add(new String(bytes, StandardCharsets.UTF_8));
                     }
                     zip.closeEntry();
                 }
             }
         } else {
-            parse("export.json", readLimited(buffered, MAX_FILE_BYTES), tracks);
+            docs.add(new String(readLimited(buffered, MAX_FILE_BYTES), StandardCharsets.UTF_8));
         }
-        return new ArrayList<>(tracks.values());
+        String joined = String.join("\n---OPENMUSIC_DOC_SEP---\n", docs);
+        String parsed = NativeCore.isLoaded()
+                ? NativeCore.parseSpotifyDocumentsJson(joined)
+                : "[]";
+        return deserialize(parsed.getBytes(StandardCharsets.UTF_8));
     }
 
     private static byte[] readLimited(InputStream input, int limit) throws IOException {
@@ -80,55 +79,9 @@ final class SpotifyExport {
         return output.toByteArray();
     }
 
-    private static void parse(String name, byte[] bytes,
-            LinkedHashMap<String, Track> tracks) throws Exception {
-        JSONObject document = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
-        JSONArray liked = document.optJSONArray("tracks");
-        if (liked != null) {
-            for (int index = 0; index < liked.length(); index++) {
-                JSONObject item = liked.optJSONObject(index);
-                if (item != null) {
-                    add(tracks, item.optString("track"), item.optString("artist"), "Liked Songs");
-                }
-            }
-        }
-        JSONArray playlists = document.optJSONArray("playlists");
-        if (playlists != null) {
-            for (int playlistIndex = 0; playlistIndex < playlists.length(); playlistIndex++) {
-                JSONObject playlist = playlists.optJSONObject(playlistIndex);
-                if (playlist == null) continue;
-                String playlistName = playlist.optString("name", "Imported Playlist").trim();
-                if (playlistName.isEmpty()) playlistName = "Imported Playlist";
-                JSONArray items = playlist.optJSONArray("items");
-                if (items == null) continue;
-                for (int itemIndex = 0; itemIndex < items.length(); itemIndex++) {
-                    JSONObject item = items.optJSONObject(itemIndex);
-                    JSONObject song = item == null ? null : item.optJSONObject("track");
-                    if (song != null) {
-                        add(tracks, song.optString("trackName"),
-                                song.optString("artistName"), playlistName);
-                    }
-                }
-            }
-        }
-        if (liked == null && playlists == null && name.equals("export.json")) {
-            throw new IOException("Choose a Spotify account-data ZIP or YourLibrary.json");
-        }
-    }
-
-    private static void add(LinkedHashMap<String, Track> tracks,
-            String title, String artist, String playlist) throws IOException {
-        title = title.trim();
-        artist = artist.trim();
-        if (title.isEmpty() || artist.isEmpty()) return;
-        String key = normalize(playlist) + "|" + normalize(title) + "|" + normalize(artist);
-        if (!tracks.containsKey(key) && tracks.size() >= MAX_TRACKS) {
-            throw new IOException("Too many saved songs");
-        }
-        tracks.putIfAbsent(key, new Track(title, artist, playlist));
-    }
-
     static String normalize(String value) {
+        if (value == null) return "";
+        if (NativeCore.isLoaded()) return NativeCore.normalizeText(value);
         return Normalizer.normalize(value, Normalizer.Form.NFKD)
                 .replaceAll("\\p{M}", "")
                 .toLowerCase(Locale.ROOT)

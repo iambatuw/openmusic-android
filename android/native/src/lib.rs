@@ -1,11 +1,18 @@
+mod json;
+mod library;
+mod matching;
+mod spotify;
+
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
+
+use library::Track;
 
 type JniEnvPtr = *mut *const *const c_void;
 type JClass = *mut c_void;
 type JString = *mut c_void;
+type JBoolean = u8;
 
-// Standard Android/JVM JNINativeInterface vtable indices
 const IDX_NEW_STRING_UTF: usize = 167;
 const IDX_GET_STRING_UTF_CHARS: usize = 169;
 const IDX_RELEASE_STRING_UTF_CHARS: usize = 170;
@@ -40,184 +47,12 @@ unsafe fn string_to_jstring(env: JniEnvPtr, s: &str) -> JString {
     new_str(env, cstr.as_ptr())
 }
 
-/// Normalizes text to lowercase ASCII alphanumeric tokens separated by single spaces.
-fn normalize_str(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut last_was_space = true;
-    for ch in input.chars() {
-        let mapped = match ch {
-            'ç' | 'Ç' => 'c',
-            'ğ' | 'Ğ' => 'g',
-            'ı' | 'İ' | 'î' | 'ï' | 'í' | 'ì' => 'i',
-            'ö' | 'Ö' | 'ô' | 'ò' | 'ó' => 'o',
-            'ş' | 'Ş' => 's',
-            'ü' | 'Ü' | 'û' | 'ù' | 'ú' => 'u',
-            'á' | 'à' | 'â' | 'ä' | 'ã' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'ñ' => 'n',
-            _ => ch,
-        };
-        for lc in mapped.to_lowercase() {
-            if lc.is_ascii_alphanumeric() {
-                out.push(lc);
-                last_was_space = false;
-            } else if !last_was_space {
-                out.push(' ');
-                last_was_space = true;
-            }
-        }
-    }
-    out.trim().to_string()
-}
-
-/// Strips common release/feature suffixes like "(feat. ...)", "[Remastered]", "- Live".
-fn clean_title_str(raw: &str) -> String {
-    let mut cleaned = String::with_capacity(raw.len());
-    let mut depth_paren = 0i32;
-    let mut depth_bracket = 0i32;
-    let mut buf = String::new();
-
-    for ch in raw.chars() {
-        match ch {
-            '(' => {
-                if depth_paren == 0 && depth_bracket == 0 {
-                    buf.clear();
-                }
-                depth_paren += 1;
-                buf.push(ch);
-            }
-            ')' => {
-                if depth_paren > 0 {
-                    depth_paren -= 1;
-                    buf.push(ch);
-                    if depth_paren == 0 && depth_bracket == 0 {
-                        let lower = buf.to_lowercase();
-                        let is_tag = lower.contains("feat")
-                            || lower.contains("ft.")
-                            || lower.contains("remaster")
-                            || lower.contains("official")
-                            || lower.contains("audio")
-                            || lower.contains("video")
-                            || lower.contains("explicit")
-                            || lower.contains("deluxe")
-                            || lower.contains("bonus");
-                        if !is_tag {
-                            cleaned.push_str(&buf);
-                        }
-                        buf.clear();
-                    }
-                } else {
-                    cleaned.push(ch);
-                }
-            }
-            '[' => {
-                if depth_paren == 0 && depth_bracket == 0 {
-                    buf.clear();
-                }
-                depth_bracket += 1;
-                buf.push(ch);
-            }
-            ']' => {
-                if depth_bracket > 0 {
-                    depth_bracket -= 1;
-                    buf.push(ch);
-                    if depth_paren == 0 && depth_bracket == 0 {
-                        let lower = buf.to_lowercase();
-                        let is_tag = lower.contains("feat")
-                            || lower.contains("ft.")
-                            || lower.contains("remaster")
-                            || lower.contains("official")
-                            || lower.contains("audio")
-                            || lower.contains("video")
-                            || lower.contains("explicit")
-                            || lower.contains("deluxe");
-                        if !is_tag {
-                            cleaned.push_str(&buf);
-                        }
-                        buf.clear();
-                    }
-                } else {
-                    cleaned.push(ch);
-                }
-            }
-            _ => {
-                if depth_paren > 0 || depth_bracket > 0 {
-                    buf.push(ch);
-                } else {
-                    cleaned.push(ch);
-                }
-            }
-        }
-    }
-
-    if !buf.is_empty() {
-        cleaned.push_str(&buf);
-    }
-
-    let lower = cleaned.to_lowercase();
-    for marker in [
-        " - remaster",
-        " - live",
-        " - acoustic",
-        " - radio edit",
-        " - single version",
-        " - album version",
-    ] {
-        if let Some(idx) = lower.find(marker) {
-            cleaned.truncate(idx);
-            break;
-        }
-    }
-
-    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Computes a 0..100 match confidence score between a source track and an Audius candidate.
-fn compute_score(q_title: &str, q_artist: &str, c_title: &str, c_artist: &str) -> i32 {
-    let qt = normalize_str(&clean_title_str(q_title));
-    let qa = normalize_str(q_artist);
-    let ct = normalize_str(&clean_title_str(c_title));
-    let ca = normalize_str(c_artist);
-
-    if qt.is_empty() || ct.is_empty() {
-        return 0;
-    }
-
-    let title_score = if ct == qt {
-        60
-    } else if ct.contains(&qt) || qt.contains(&ct) {
-        42
-    } else {
-        let q_words: Vec<&str> = qt.split_whitespace().collect();
-        let c_words: Vec<&str> = ct.split_whitespace().collect();
-        let overlap = q_words.iter().filter(|w| c_words.contains(w)).count();
-        ((overlap * 35) / q_words.len().max(1)) as i32
-    };
-
-    let artist_score = if !qa.is_empty() && !ca.is_empty() {
-        if ca == qa {
-            40
-        } else if ca.contains(&qa) || qa.contains(&ca) {
-            30
-        } else {
-            let q_words: Vec<&str> = qa.split_whitespace().collect();
-            let c_words: Vec<&str> = ca.split_whitespace().collect();
-            let overlap = q_words.iter().filter(|w| c_words.contains(w)).count();
-            ((overlap * 25) / q_words.len().max(1)) as i32
-        }
-    } else {
-        0
-    };
-
-    (title_score + artist_score).clamp(0, 100)
-}
-
 #[no_mangle]
 pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_coreVersion(
     env: JniEnvPtr,
     _class: JClass,
 ) -> JString {
-    string_to_jstring(env, "Rust 0.2.0")
+    string_to_jstring(env, "Rust 0.3.0")
 }
 
 #[no_mangle]
@@ -227,8 +62,7 @@ pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_normalizeT
     input: JString,
 ) -> JString {
     let text = jstring_to_string(env, input);
-    let normalized = normalize_str(&text);
-    string_to_jstring(env, &normalized)
+    string_to_jstring(env, &matching::normalize_str(&text))
 }
 
 #[no_mangle]
@@ -238,8 +72,7 @@ pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_cleanTrack
     input: JString,
 ) -> JString {
     let text = jstring_to_string(env, input);
-    let cleaned = clean_title_str(&text);
-    string_to_jstring(env, &cleaned)
+    string_to_jstring(env, &matching::clean_title_str(&text))
 }
 
 #[no_mangle]
@@ -255,5 +88,240 @@ pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_scoreMatch
     let qa = jstring_to_string(env, q_artist);
     let ct = jstring_to_string(env, c_title);
     let ca = jstring_to_string(env, c_artist);
-    compute_score(&qt, &qa, &ct, &ca)
+    matching::compute_score(&qt, &qa, &ct, &ca)
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_parseAudiusTracksJson(
+    env: JniEnvPtr,
+    _class: JClass,
+    raw_json: JString,
+) -> JString {
+    let raw = jstring_to_string(env, raw_json);
+    let Ok(doc) = json::parse(&raw) else {
+        return string_to_jstring(env, "[]");
+    };
+    let Some(items) = doc.get("data").and_then(|v| v.as_array()) else {
+        return string_to_jstring(env, "[]");
+    };
+    let mut tracks = Vec::new();
+    for item in items {
+        let gated = item.get("is_stream_gated").and_then(|v| v.as_bool()).unwrap_or(false);
+        let available = item.get("is_available").and_then(|v| v.as_bool()).unwrap_or(true);
+        if gated || !available {
+            continue;
+        }
+        let id = item.get_str("id").to_string();
+        let title = item.get_str("title").to_string();
+        if id.is_empty() || title.is_empty() {
+            continue;
+        }
+        let artist = item.get("user").map(|u| u.get_str("name")).unwrap_or("").to_string();
+        let permalink = item.get_str("permalink");
+        let page_url = if permalink.starts_with('/') {
+            format!("https://audius.co{}", permalink)
+        } else {
+            "https://audius.co".to_string()
+        };
+        let artwork_url = item
+            .get("artwork")
+            .map(|a| {
+                let lg = a.get_str("480x480");
+                if lg.is_empty() { a.get_str("150x150") } else { lg }
+            })
+            .unwrap_or("")
+            .to_string();
+        let duration_sec = item
+            .get("duration")
+            .and_then(|d| d.as_f64())
+            .unwrap_or(0.0) as i32;
+        tracks.push(Track {
+            id,
+            title,
+            artist,
+            page_url,
+            artwork_url,
+            duration_sec,
+            stream_url: String::new(),
+        });
+    }
+    string_to_jstring(env, &library::tracks_to_json_array(&tracks))
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_parseSpotifyDocumentsJson(
+    env: JniEnvPtr,
+    _class: JClass,
+    joined_docs: JString,
+) -> JString {
+    let raw = jstring_to_string(env, joined_docs);
+    let docs: Vec<String> = raw
+        .split("\n---OPENMUSIC_DOC_SEP---\n")
+        .map(|s| s.to_string())
+        .collect();
+    let result = spotify::parse_spotify_export_json(&docs);
+    string_to_jstring(env, &result)
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_loadFavoritesJson(
+    env: JniEnvPtr,
+    _class: JClass,
+    dir: JString,
+) -> JString {
+    let d = jstring_to_string(env, dir);
+    let list = library::load_track_list(&d, "favorites.json");
+    string_to_jstring(env, &library::tracks_to_json_array(&list))
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_isFavorite(
+    env: JniEnvPtr,
+    _class: JClass,
+    dir: JString,
+    track_id: JString,
+) -> JBoolean {
+    let d = jstring_to_string(env, dir);
+    let id = jstring_to_string(env, track_id);
+    if library::is_favorite(&d, &id) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_toggleFavorite(
+    env: JniEnvPtr,
+    _class: JClass,
+    dir: JString,
+    id: JString,
+    title: JString,
+    artist: JString,
+    page_url: JString,
+    artwork_url: JString,
+    duration_sec: c_int,
+    stream_url: JString,
+) -> JBoolean {
+    let d = jstring_to_string(env, dir);
+    let track = Track {
+        id: jstring_to_string(env, id),
+        title: jstring_to_string(env, title),
+        artist: jstring_to_string(env, artist),
+        page_url: jstring_to_string(env, page_url),
+        artwork_url: jstring_to_string(env, artwork_url),
+        duration_sec,
+        stream_url: jstring_to_string(env, stream_url),
+    };
+    if library::toggle_favorite(&d, track) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_loadHistoryJson(
+    env: JniEnvPtr,
+    _class: JClass,
+    dir: JString,
+) -> JString {
+    let d = jstring_to_string(env, dir);
+    let list = library::load_track_list(&d, "history.json");
+    string_to_jstring(env, &library::tracks_to_json_array(&list))
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_recordHistory(
+    env: JniEnvPtr,
+    _class: JClass,
+    dir: JString,
+    id: JString,
+    title: JString,
+    artist: JString,
+    page_url: JString,
+    artwork_url: JString,
+    duration_sec: c_int,
+    stream_url: JString,
+) {
+    let d = jstring_to_string(env, dir);
+    let track = Track {
+        id: jstring_to_string(env, id),
+        title: jstring_to_string(env, title),
+        artist: jstring_to_string(env, artist),
+        page_url: jstring_to_string(env, page_url),
+        artwork_url: jstring_to_string(env, artwork_url),
+        duration_sec,
+        stream_url: jstring_to_string(env, stream_url),
+    };
+    library::record_history(&d, track);
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_loadPlaylistsJson(
+    env: JniEnvPtr,
+    _class: JClass,
+    dir: JString,
+) -> JString {
+    let d = jstring_to_string(env, dir);
+    let list = library::load_playlists(&d);
+    string_to_jstring(env, &library::playlists_to_json(&list))
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_createPlaylist(
+    env: JniEnvPtr,
+    _class: JClass,
+    dir: JString,
+    name: JString,
+) {
+    let d = jstring_to_string(env, dir);
+    let n = jstring_to_string(env, name);
+    library::create_playlist(&d, &n);
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_addTrackToPlaylist(
+    env: JniEnvPtr,
+    _class: JClass,
+    dir: JString,
+    playlist_name: JString,
+    id: JString,
+    title: JString,
+    artist: JString,
+    page_url: JString,
+    artwork_url: JString,
+    duration_sec: c_int,
+    stream_url: JString,
+) {
+    let d = jstring_to_string(env, dir);
+    let pn = jstring_to_string(env, playlist_name);
+    let track = Track {
+        id: jstring_to_string(env, id),
+        title: jstring_to_string(env, title),
+        artist: jstring_to_string(env, artist),
+        page_url: jstring_to_string(env, page_url),
+        artwork_url: jstring_to_string(env, artwork_url),
+        duration_sec,
+        stream_url: jstring_to_string(env, stream_url),
+    };
+    library::add_track_to_playlist(&d, &pn, track);
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_removeTrackFromPlaylist(
+    env: JniEnvPtr,
+    _class: JClass,
+    dir: JString,
+    playlist_name: JString,
+    track_id: JString,
+) {
+    let d = jstring_to_string(env, dir);
+    let pn = jstring_to_string(env, playlist_name);
+    let id = jstring_to_string(env, track_id);
+    library::remove_track_from_playlist(&d, &pn, &id);
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_rocks_openmusic_android_NativeCore_deletePlaylist(
+    env: JniEnvPtr,
+    _class: JClass,
+    dir: JString,
+    playlist_name: JString,
+) {
+    let d = jstring_to_string(env, dir);
+    let pn = jstring_to_string(env, playlist_name);
+    library::delete_playlist(&d, &pn);
 }
