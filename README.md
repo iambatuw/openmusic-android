@@ -2,14 +2,15 @@
 
 A separate, local Android music player for publicly streamable [Audius](https://audius.co/) tracks. It needs no Spotify account, Premium subscription, or Audius sign-in. The app adds no advertising or analytics.
 
-This project was started from the Android host of [Spotifast Android](https://github.com/iambatuw/spotifast-android), then separated from its Spotify authentication and librespot playback code. The upstream MIT notice remains in [LICENSE](LICENSE). This local project has no GitHub remote.
+This project was started from the Android host of [Spotifast Android](https://github.com/iambatuw/spotifast-android), then separated from its Spotify authentication and librespot playback code. The upstream MIT notice remains in [LICENSE](LICENSE).
 
 ## Available now
 
-- Browse 50 trending Audius tracks or search by title and artist.
-- Play public tracks inside the Android app, including background playback, notification controls, pause, and resume.
-- Import saved song names from Spotify's **Account data** ZIP or `YourLibrary.json` using Android's file picker. The app reads `YourLibrary.json` and `Playlist*.json`, deduplicates songs, and keeps only titles and artists in private app storage. It does not upload the export or ask for a Spotify password.
-- Tap an imported song to search Audius for an exact title and artist match. Unmatched Spotify songs remain visible as names but cannot be played from Audius.
+- Browse 50 trending Audius tracks or search by title and artist in a dark-themed interface with track artwork.
+- Play public tracks inside the Android app with queue support, background playback, media notification controls (previous, play/pause, next), seek bar, shuffle, and repeat modes.
+- Save favorites, browse listening history, and manage custom local playlists.
+- Import saved song names and playlist groupings from Spotify's **Account data** ZIP or `YourLibrary.json` using Android's file picker. The app reads `YourLibrary.json` and `Playlist*.json`, deduplicates songs, and keeps only titles, artists, and playlist names in private app storage. It does not upload the export or ask for a Spotify password.
+- Tap an imported song or scan batches on Audius to find exact matches or choose from close results. Unmatched Spotify songs remain visible as names but cannot be played from Audius.
 
 To obtain the export, use Spotify's [Account Privacy page](https://www.spotify.com/account/privacy/) and choose **Download your data → Account data**. Spotify prepares the file; after downloading it, choose it in the app. This is a one-file import, not a live Spotify account connection. Spotify's current Personal API tier requires the app owner to have Premium, so a direct Free-account sync cannot be promised.
 
