@@ -22,22 +22,33 @@ final class AudiusApi {
         final String title;
         final String artist;
         final String pageUrl;
+        final String artworkUrl;
+        final int durationSec;
 
-        Track(String id, String title, String artist, String pageUrl) {
+        Track(String id, String title, String artist, String pageUrl,
+                String artworkUrl, int durationSec) {
             this.id = id;
             this.title = title;
             this.artist = artist;
             this.pageUrl = pageUrl;
+            this.artworkUrl = artworkUrl;
+            this.durationSec = durationSec;
         }
+    }
 
-        String streamUrl() {
-            return BASE + "/" + id + "/stream";
+    static final class MatchResult {
+        final Track exact;
+        final List<Track> alternatives;
+
+        MatchResult(Track exact, List<Track> alternatives) {
+            this.exact = exact;
+            this.alternatives = alternatives;
         }
     }
 
     static List<Track> load(String query) throws Exception {
         String endpoint = query.isEmpty() ? BASE + "/trending?limit=50"
-                : BASE + "/search?query=" + URLEncoder.encode(query, "UTF-8") + "&limit=20";
+                : BASE + "/search?query=" + URLEncoder.encode(query, "UTF-8") + "&limit=25";
         HttpURLConnection connection = (HttpURLConnection) new URL(endpoint).openConnection();
         connection.setConnectTimeout(10_000);
         connection.setReadTimeout(10_000);
@@ -77,7 +88,13 @@ final class AudiusApi {
                 String permalink = item.optString("permalink");
                 String pageUrl = permalink.startsWith("/")
                         ? "https://audius.co" + permalink : "https://audius.co";
-                tracks.add(new Track(id, title, artist, pageUrl));
+                String artworkUrl = "";
+                JSONObject artwork = item.optJSONObject("artwork");
+                if (artwork != null) {
+                    artworkUrl = artwork.optString("480x480", artwork.optString("150x150", ""));
+                }
+                int durationSec = item.optInt("duration", 0);
+                tracks.add(new Track(id, title, artist, pageUrl, artworkUrl, durationSec));
             }
             return tracks;
         } finally {
@@ -85,15 +102,33 @@ final class AudiusApi {
         }
     }
 
-    static Track findExact(SpotifyExport.Track source) throws Exception {
-        String expectedTitle = SpotifyExport.normalize(source.title);
-        String expectedArtist = SpotifyExport.normalize(source.artist);
-        for (Track candidate : load(source.title + " " + source.artist)) {
-            if (SpotifyExport.normalize(candidate.title).equals(expectedTitle)
-                    && SpotifyExport.normalize(candidate.artist).equals(expectedArtist)) {
-                return candidate;
+    static MatchResult findMatches(SpotifyExport.Track source) throws Exception {
+        String cleanTitle = cleanTitle(source.title);
+        String cleanArtist = source.artist.trim();
+        String expectedTitle = SpotifyExport.normalize(cleanTitle);
+        String expectedArtist = SpotifyExport.normalize(cleanArtist);
+
+        List<Track> candidates = load(cleanTitle + " " + cleanArtist);
+        if (candidates.isEmpty() && !cleanTitle.equals(source.title.trim())) {
+            candidates = load(source.title + " " + cleanArtist);
+        }
+        for (Track candidate : candidates) {
+            String cTitle = SpotifyExport.normalize(cleanTitle(candidate.title));
+            String cArtist = SpotifyExport.normalize(candidate.artist);
+            if (cTitle.equals(expectedTitle)
+                    && (cArtist.equals(expectedArtist) || cArtist.contains(expectedArtist)
+                    || expectedArtist.contains(cArtist))) {
+                return new MatchResult(candidate, candidates);
             }
         }
-        return null;
+        return new MatchResult(null, candidates);
+    }
+
+    static String cleanTitle(String raw) {
+        if (raw == null) return "";
+        return raw
+                .replaceAll("(?i)\\s*[(\\[](feat\\.?|ft\\.?|with|remaster(ed)?|official|audio|video|explicit|bonus|deluxe)[^)\\]]*[)\\]]", "")
+                .replaceAll("(?i)\\s+-\\s+(remaster(ed)?|live|acoustic|radio edit|single version|album version).*$", "")
+                .trim();
     }
 }

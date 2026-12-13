@@ -15,7 +15,7 @@ import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-/** Extracts song names from a user-selected Spotify account-data export. */
+/** Extracts song names and playlist names from a user-selected Spotify account-data export. */
 final class SpotifyExport {
     private static final int MAX_FILE_BYTES = 12_000_000;
     private static final int MAX_TOTAL_BYTES = 48_000_000;
@@ -25,10 +25,12 @@ final class SpotifyExport {
     static final class Track {
         final String title;
         final String artist;
+        final String playlist;
 
-        Track(String title, String artist) {
+        Track(String title, String artist, String playlist) {
             this.title = title;
             this.artist = artist;
+            this.playlist = playlist;
         }
     }
 
@@ -85,7 +87,9 @@ final class SpotifyExport {
         if (liked != null) {
             for (int index = 0; index < liked.length(); index++) {
                 JSONObject item = liked.optJSONObject(index);
-                if (item != null) add(tracks, item.optString("track"), item.optString("artist"));
+                if (item != null) {
+                    add(tracks, item.optString("track"), item.optString("artist"), "Liked Songs");
+                }
             }
         }
         JSONArray playlists = document.optJSONArray("playlists");
@@ -93,6 +97,8 @@ final class SpotifyExport {
             for (int playlistIndex = 0; playlistIndex < playlists.length(); playlistIndex++) {
                 JSONObject playlist = playlists.optJSONObject(playlistIndex);
                 if (playlist == null) continue;
+                String playlistName = playlist.optString("name", "Imported Playlist").trim();
+                if (playlistName.isEmpty()) playlistName = "Imported Playlist";
                 JSONArray items = playlist.optJSONArray("items");
                 if (items == null) continue;
                 for (int itemIndex = 0; itemIndex < items.length(); itemIndex++) {
@@ -100,7 +106,7 @@ final class SpotifyExport {
                     JSONObject song = item == null ? null : item.optJSONObject("track");
                     if (song != null) {
                         add(tracks, song.optString("trackName"),
-                                song.optString("artistName"));
+                                song.optString("artistName"), playlistName);
                     }
                 }
             }
@@ -110,16 +116,16 @@ final class SpotifyExport {
         }
     }
 
-    private static void add(LinkedHashMap<String, Track> tracks, String title, String artist)
-            throws IOException {
+    private static void add(LinkedHashMap<String, Track> tracks,
+            String title, String artist, String playlist) throws IOException {
         title = title.trim();
         artist = artist.trim();
         if (title.isEmpty() || artist.isEmpty()) return;
-        String key = normalize(title) + "|" + normalize(artist);
+        String key = normalize(playlist) + "|" + normalize(title) + "|" + normalize(artist);
         if (!tracks.containsKey(key) && tracks.size() >= MAX_TRACKS) {
             throw new IOException("Too many saved songs");
         }
-        tracks.putIfAbsent(key, new Track(title, artist));
+        tracks.putIfAbsent(key, new Track(title, artist, playlist));
     }
 
     static String normalize(String value) {
@@ -137,6 +143,7 @@ final class SpotifyExport {
             try {
                 item.put("title", track.title);
                 item.put("artist", track.artist);
+                item.put("playlist", track.playlist);
             } catch (Exception ignored) {
             }
             data.put(item);
@@ -149,7 +156,10 @@ final class SpotifyExport {
         List<Track> tracks = new ArrayList<>();
         for (int index = 0; index < data.length(); index++) {
             JSONObject item = data.getJSONObject(index);
-            tracks.add(new Track(item.getString("title"), item.getString("artist")));
+            tracks.add(new Track(
+                    item.getString("title"),
+                    item.getString("artist"),
+                    item.optString("playlist", "Liked Songs")));
         }
         return tracks;
     }
