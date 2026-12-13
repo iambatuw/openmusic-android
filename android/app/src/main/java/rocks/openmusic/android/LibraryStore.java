@@ -198,6 +198,7 @@ final class LibraryStore {
         obj.put("pageUrl", t.pageUrl);
         obj.put("artworkUrl", t.artworkUrl);
         obj.put("durationSec", t.durationSec);
+        obj.put("streamUrl", t.streamUrl);
         return obj;
     }
 
@@ -208,7 +209,8 @@ final class LibraryStore {
                 obj.optString("artist"),
                 obj.optString("pageUrl", "https://audius.co"),
                 obj.optString("artworkUrl", ""),
-                obj.optInt("durationSec", 0));
+                obj.optInt("durationSec", 0),
+                obj.optString("streamUrl", ""));
     }
 
     private static String readFile(Context context, String file) {

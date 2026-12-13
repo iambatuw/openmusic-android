@@ -24,15 +24,22 @@ final class AudiusApi {
         final String pageUrl;
         final String artworkUrl;
         final int durationSec;
+        final String streamUrl;
 
         Track(String id, String title, String artist, String pageUrl,
                 String artworkUrl, int durationSec) {
+            this(id, title, artist, pageUrl, artworkUrl, durationSec, "");
+        }
+
+        Track(String id, String title, String artist, String pageUrl,
+                String artworkUrl, int durationSec, String streamUrl) {
             this.id = id;
             this.title = title;
             this.artist = artist;
             this.pageUrl = pageUrl;
             this.artworkUrl = artworkUrl;
             this.durationSec = durationSec;
+            this.streamUrl = streamUrl == null ? "" : streamUrl;
         }
     }
 

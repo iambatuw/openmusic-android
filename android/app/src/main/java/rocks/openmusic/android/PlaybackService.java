@@ -42,10 +42,12 @@ public final class PlaybackService extends Service {
     static final String EXTRA_TITLE = "title";
     static final String EXTRA_ARTIST = "artist";
     static final String EXTRA_ARTWORK = "artwork";
+    static final String EXTRA_STREAM_URL = "stream_url";
     static final String EXTRA_IDS = "ids";
     static final String EXTRA_TITLES = "titles";
     static final String EXTRA_ARTISTS = "artists";
     static final String EXTRA_ARTWORKS = "artworks";
+    static final String EXTRA_STREAM_URLS = "stream_urls";
     static final String EXTRA_INDEX = "index";
     static final String EXTRA_POSITION_MS = "position_ms";
     static final String EXTRA_DURATION_MS = "duration_ms";
@@ -96,12 +98,14 @@ public final class PlaybackService extends Service {
         final String title;
         final String artist;
         final String artwork;
+        final String streamUrl;
 
-        QueueEntry(String id, String title, String artist, String artwork) {
+        QueueEntry(String id, String title, String artist, String artwork, String streamUrl) {
             this.id = id;
             this.title = title;
             this.artist = artist;
             this.artwork = artwork;
+            this.streamUrl = streamUrl;
         }
     }
 
@@ -140,16 +144,19 @@ public final class PlaybackService extends Service {
         String action = intent.getAction();
         if (ACTION_PLAY.equals(action)) {
             String id = intent.getStringExtra(EXTRA_TRACK_ID);
-            if (id == null || !id.matches("[A-Za-z0-9]+")) {
-                updateState(PlaybackState.STATE_ERROR, "Invalid Audius track.");
+            String stream = nonEmpty(intent.getStringExtra(EXTRA_STREAM_URL), "");
+            boolean validId = id != null && id.matches("[A-Za-z0-9]+");
+            boolean validStream = stream.startsWith("https://");
+            if (!validId && !validStream) {
+                updateState(PlaybackState.STATE_ERROR, "Invalid track source.");
                 stopSelf();
                 return START_NOT_STICKY;
             }
             String t = nonEmpty(intent.getStringExtra(EXTRA_TITLE), "Untitled track");
-            String a = nonEmpty(intent.getStringExtra(EXTRA_ARTIST), "Audius");
+            String a = nonEmpty(intent.getStringExtra(EXTRA_ARTIST), "Open Music");
             String art = nonEmpty(intent.getStringExtra(EXTRA_ARTWORK), "");
             queue.clear();
-            queue.add(new QueueEntry(id, t, a, art));
+            queue.add(new QueueEntry(id == null ? "stream" : id, t, a, art, stream));
             queueIndex = 0;
             playEntry(queue.get(0));
         } else if (ACTION_PLAY_QUEUE.equals(action)) {
@@ -157,6 +164,7 @@ public final class PlaybackService extends Service {
             ArrayList<String> titles = intent.getStringArrayListExtra(EXTRA_TITLES);
             ArrayList<String> artists = intent.getStringArrayListExtra(EXTRA_ARTISTS);
             ArrayList<String> artworks = intent.getStringArrayListExtra(EXTRA_ARTWORKS);
+            ArrayList<String> streams = intent.getStringArrayListExtra(EXTRA_STREAM_URLS);
             int index = intent.getIntExtra(EXTRA_INDEX, 0);
             if (ids == null || ids.isEmpty()) {
                 updateState(PlaybackState.STATE_ERROR, "Queue is empty.");
@@ -165,11 +173,14 @@ public final class PlaybackService extends Service {
             queue.clear();
             for (int i = 0; i < ids.size(); i++) {
                 String id = ids.get(i);
-                if (id == null || !id.matches("[A-Za-z0-9]+")) continue;
+                String stream = streams != null && i < streams.size() ? nonEmpty(streams.get(i), "") : "";
+                boolean validId = id != null && id.matches("[A-Za-z0-9]+");
+                boolean validStream = stream.startsWith("https://");
+                if (!validId && !validStream) continue;
                 String t = titles != null && i < titles.size() ? nonEmpty(titles.get(i), "Untitled track") : "Untitled track";
-                String a = artists != null && i < artists.size() ? nonEmpty(artists.get(i), "Audius") : "Audius";
+                String a = artists != null && i < artists.size() ? nonEmpty(artists.get(i), "Open Music") : "Open Music";
                 String art = artworks != null && i < artworks.size() ? nonEmpty(artworks.get(i), "") : "";
-                queue.add(new QueueEntry(id, t, a, art));
+                queue.add(new QueueEntry(id == null ? "stream_" + i : id, t, a, art, stream));
             }
             if (queue.isEmpty()) {
                 updateState(PlaybackState.STATE_ERROR, "No valid tracks in queue.");
@@ -213,10 +224,13 @@ public final class PlaybackService extends Service {
         artist = entry.artist;
         artworkUrl = entry.artwork;
         startForegroundNotification();
-        playTrack(entry.id);
+        String sourceUrl = entry.streamUrl != null && entry.streamUrl.startsWith("https://")
+                ? entry.streamUrl
+                : "https://api.audius.co/v1/tracks/" + entry.id + "/stream";
+        playTrack(sourceUrl);
     }
 
-    private void playTrack(String id) {
+    private void playTrack(String sourceUrl) {
         handler.removeCallbacks(progressTicker);
         releasePlayer();
         ready = false;
@@ -227,7 +241,7 @@ public final class PlaybackService extends Service {
             next.setAudioAttributes(new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
-            next.setDataSource("https://api.audius.co/v1/tracks/" + id + "/stream");
+            next.setDataSource(sourceUrl);
             next.setOnPreparedListener(prepared -> {
                 if (player != prepared) return;
                 ready = true;

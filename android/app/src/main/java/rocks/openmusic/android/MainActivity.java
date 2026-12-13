@@ -75,6 +75,7 @@ public final class MainActivity extends Activity {
 
     private AudiusApi.Track activeTrack = null;
     private List<AudiusApi.Track> trendingTracks = new ArrayList<>();
+    private List<AudiusApi.Track> turkishRadioTracks = new ArrayList<>();
     private List<AudiusApi.Track> searchResults = new ArrayList<>();
     private List<SpotifyExport.Track> imported = new ArrayList<>();
 
@@ -189,6 +190,7 @@ public final class MainActivity extends Activity {
         switchTab(Tab.HOME);
         headerBadge.setText(NativeCore.safeVersion() + " • Ad-Free");
         loadTrending();
+        loadTurkishRadio();
         loadSavedImport();
         sendPlaybackAction(PlaybackService.ACTION_REQUEST_STATE);
     }
@@ -387,6 +389,27 @@ public final class MainActivity extends Activity {
         hScroll.addView(carousel);
         contentContainer.addView(hScroll);
 
+        if (!turkishRadioTracks.isEmpty()) {
+            addSectionHeader("Turkish Live Radio");
+            HorizontalScrollView rScroll = new HorizontalScrollView(this);
+            rScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout rCarousel = new LinearLayout(this);
+            rCarousel.setOrientation(LinearLayout.HORIZONTAL);
+            int rCount = Math.min(12, turkishRadioTracks.size());
+            for (int i = 0; i < rCount; i++) {
+                final int idx = i;
+                AudiusApi.Track t = turkishRadioTracks.get(i);
+                View card = inflater.inflate(R.layout.item_trending_card, rCarousel, false);
+                ArtworkLoader.load(card.findViewById(R.id.cardArtwork), t.artworkUrl);
+                ((TextView) card.findViewById(R.id.cardTitle)).setText(t.title);
+                ((TextView) card.findViewById(R.id.cardArtist)).setText(t.artist);
+                card.setOnClickListener(v -> playQueue(turkishRadioTracks, idx));
+                rCarousel.addView(card);
+            }
+            rScroll.addView(rCarousel);
+            contentContainer.addView(rScroll);
+        }
+
         addSectionHeader("Popular Tracks");
         addTrackRows(trendingTracks, null);
     }
@@ -452,7 +475,7 @@ public final class MainActivity extends Activity {
         chipScroll.setPadding(0, dp(10), 0, 0);
         LinearLayout chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
-        String[] genres = {"Electronic", "Hip-Hop", "Lo-Fi", "Rock", "Pop", "Ambient", "House"};
+        String[] genres = {"Turkish", "Turkish Pop", "Electronic", "Hip-Hop", "Lo-Fi", "Rock", "Pop"};
         for (String g : genres) {
             TextView chip = makeChip(g, g.equalsIgnoreCase(lastSearchQuery), v -> {
                 lastSearchQuery = g;
@@ -851,6 +874,20 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void loadTurkishRadio() {
+        worker.execute(() -> {
+            try {
+                List<AudiusApi.Track> stations = RadioApi.loadTurkishStations("");
+                runOnUiThread(() -> {
+                    if (isFinishing()) return;
+                    turkishRadioTracks = stations;
+                    if (currentTab == Tab.HOME) renderCurrentTab();
+                });
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
     private void performSearch(String query) {
         if (query.isEmpty()) {
             searchResults.clear();
@@ -860,21 +897,25 @@ public final class MainActivity extends Activity {
         int current = ++requestId;
         headerBadge.setText("Searching...");
         worker.execute(() -> {
+            List<AudiusApi.Track> combined = new ArrayList<>();
             try {
-                List<AudiusApi.Track> tracks = AudiusApi.load(query);
-                runOnUiThread(() -> {
-                    if (current != requestId || isFinishing()) return;
-                    searchResults = tracks;
-                    headerBadge.setText(isPlayingNow ? "Playing" : NativeCore.safeVersion() + " • Ad-Free");
-                    if (currentTab == Tab.SEARCH) renderCurrentTab();
-                });
-            } catch (Exception error) {
-                runOnUiThread(() -> {
-                    if (current == requestId && !isFinishing()) {
-                        headerBadge.setText("Offline");
-                    }
-                });
+                combined.addAll(AudiusApi.load(query));
+            } catch (Exception ignored) {
             }
+            try {
+                combined.addAll(RadioApi.loadTurkishStations(query));
+            } catch (Exception ignored) {
+            }
+            try {
+                combined.addAll(ArchiveApi.search(query));
+            } catch (Exception ignored) {
+            }
+            runOnUiThread(() -> {
+                if (current != requestId || isFinishing()) return;
+                searchResults = combined;
+                headerBadge.setText(isPlayingNow ? "Playing" : NativeCore.safeVersion() + " • Ad-Free");
+                if (currentTab == Tab.SEARCH) renderCurrentTab();
+            });
         });
     }
 
@@ -1000,6 +1041,7 @@ public final class MainActivity extends Activity {
         intent.putExtra(PlaybackService.EXTRA_TITLE, track.title);
         intent.putExtra(PlaybackService.EXTRA_ARTIST, track.artist);
         intent.putExtra(PlaybackService.EXTRA_ARTWORK, track.artworkUrl);
+        intent.putExtra(PlaybackService.EXTRA_STREAM_URL, track.streamUrl);
         startForegroundService(intent);
     }
 
@@ -1011,12 +1053,14 @@ public final class MainActivity extends Activity {
         ArrayList<String> titles = new ArrayList<>();
         ArrayList<String> artists = new ArrayList<>();
         ArrayList<String> artworks = new ArrayList<>();
+        ArrayList<String> streams = new ArrayList<>();
         for (int i = offset; i < end; i++) {
             AudiusApi.Track t = tracks.get(i);
             ids.add(t.id);
             titles.add(t.title);
             artists.add(t.artist);
             artworks.add(t.artworkUrl);
+            streams.add(t.streamUrl);
         }
         int adjustedIndex = Math.max(0, Math.min(startIndex - offset, ids.size() - 1));
         LibraryStore.recordHistory(this, tracks.get(startIndex));
@@ -1027,6 +1071,7 @@ public final class MainActivity extends Activity {
         intent.putStringArrayListExtra(PlaybackService.EXTRA_TITLES, titles);
         intent.putStringArrayListExtra(PlaybackService.EXTRA_ARTISTS, artists);
         intent.putStringArrayListExtra(PlaybackService.EXTRA_ARTWORKS, artworks);
+        intent.putStringArrayListExtra(PlaybackService.EXTRA_STREAM_URLS, streams);
         intent.putExtra(PlaybackService.EXTRA_INDEX, adjustedIndex);
         startForegroundService(intent);
     }
