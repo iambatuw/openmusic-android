@@ -8,21 +8,25 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
-import android.widget.Button;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
+import android.widget.ProgressBar;
 import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -41,93 +45,135 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Dark-themed Audius player with queue, library, and Spotify export matching. */
+/** Spotify-inspired dark-themed Audius player with full-screen player and library. */
 public final class MainActivity extends Activity {
     private static final int IMPORT_REQUEST = 1;
     private static final String IMPORT_FILE = "imported-songs.json";
     private static final int IMPORT_PAGE_SIZE = 100;
     private static final int MAX_QUEUE_SIZE = 150;
 
-    private static final int BG_DARK = Color.parseColor("#121212");
-    private static final int BG_SURFACE = Color.parseColor("#1E1E1E");
-    private static final int BG_BAR = Color.parseColor("#181818");
     private static final int ACCENT = Color.parseColor("#1ED760");
     private static final int TEXT_PRIMARY = Color.parseColor("#FFFFFF");
     private static final int TEXT_SECONDARY = Color.parseColor("#B3B3B3");
 
-    private enum Tab { DISCOVER, LIBRARY, IMPORT }
+    private enum Tab { HOME, SEARCH, LIBRARY, IMPORT }
     private enum LibrarySection { FAVORITES, HISTORY, PLAYLISTS }
 
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
     private final Map<String, AudiusApi.Track> matchedCache = new LinkedHashMap<>();
 
-    private Tab currentTab = Tab.DISCOVER;
+    private Tab currentTab = Tab.HOME;
     private LibrarySection librarySection = LibrarySection.FAVORITES;
     private String selectedPlaylistName = null;
     private String selectedImportPlaylist = "All";
+    private String lastSearchQuery = "";
     private int importVisibleLimit = IMPORT_PAGE_SIZE;
     private int requestId = 0;
     private boolean scanningMatches = false;
     private boolean isSeeking = false;
+    private boolean isPlayingNow = false;
 
-    private List<AudiusApi.Track> discoverTracks = new ArrayList<>();
+    private AudiusApi.Track activeTrack = null;
+    private List<AudiusApi.Track> trendingTracks = new ArrayList<>();
+    private List<AudiusApi.Track> searchResults = new ArrayList<>();
     private List<SpotifyExport.Track> imported = new ArrayList<>();
 
-    private TextView headerStatus;
-    private LinearLayout tabControlsContainer;
-    private LinearLayout listContainer;
-    private ScrollView mainScroll;
+    private TextView headerTitle;
+    private TextView headerBadge;
+    private LinearLayout tabControls;
+    private LinearLayout contentContainer;
 
+    private View miniPlayer;
     private ImageView miniArtwork;
     private TextView miniTitle;
     private TextView miniArtist;
-    private TextView miniTime;
-    private SeekBar miniSeek;
-    private Button btnShuffle;
-    private Button btnPlayPause;
-    private Button btnRepeat;
+    private ImageButton miniPlayPause;
+    private ProgressBar miniProgress;
 
-    private Button navDiscover;
-    private Button navLibrary;
-    private Button navImport;
+    private View nowPlayingOverlay;
+    private ImageView npArtwork;
+    private TextView npTitle;
+    private TextView npArtist;
+    private ImageButton npFav;
+    private SeekBar npSeek;
+    private TextView npTimeCurrent;
+    private TextView npTimeTotal;
+    private ImageButton npShuffle;
+    private ImageButton npPlayPause;
+    private ImageButton npRepeat;
+
+    private ImageView navHomeIcon, navSearchIcon, navLibraryIcon, navImportIcon;
+    private TextView navHomeLabel, navSearchLabel, navLibraryLabel, navImportLabel;
 
     private final BroadcastReceiver playbackUpdates = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             String msg = intent.getStringExtra(PlaybackService.EXTRA_MESSAGE);
-            if (msg != null) headerStatus.setText(msg);
+            if (msg != null && !msg.isEmpty()) {
+                headerBadge.setText(isPlayingNow ? "Playing" : "Ad-Free");
+            }
 
+            String trackId = intent.getStringExtra(PlaybackService.EXTRA_TRACK_ID);
             String title = intent.getStringExtra(PlaybackService.EXTRA_TITLE);
             String artist = intent.getStringExtra(PlaybackService.EXTRA_ARTIST);
             String artwork = intent.getStringExtra(PlaybackService.EXTRA_ARTWORK);
-            boolean playing = intent.getBooleanExtra(PlaybackService.EXTRA_PLAYING, false);
+            isPlayingNow = intent.getBooleanExtra(PlaybackService.EXTRA_PLAYING, false);
             int posMs = intent.getIntExtra(PlaybackService.EXTRA_POSITION_MS, 0);
             int durMs = intent.getIntExtra(PlaybackService.EXTRA_DURATION_MS, 0);
             boolean shuffle = intent.getBooleanExtra(PlaybackService.EXTRA_SHUFFLE, false);
             int repeat = intent.getIntExtra(PlaybackService.EXTRA_REPEAT, PlaybackService.REPEAT_OFF);
 
-            if (title != null && !title.isEmpty()) miniTitle.setText(title);
-            if (artist != null && !artist.isEmpty()) miniArtist.setText(artist);
+            if (trackId != null && !trackId.isEmpty() && title != null) {
+                activeTrack = new AudiusApi.Track(
+                        trackId, title, artist == null ? "" : artist,
+                        "https://audius.co", artwork == null ? "" : artwork, durMs / 1000);
+            }
+
+            if (title != null && !title.isEmpty()) {
+                miniTitle.setText(title);
+                npTitle.setText(title);
+            }
+            if (artist != null && !artist.isEmpty()) {
+                miniArtist.setText(artist);
+                npArtist.setText(artist);
+            }
             if (artwork != null && !artwork.equals(miniArtwork.getTag())) {
                 ArtworkLoader.load(miniArtwork, artwork);
+                ArtworkLoader.load(npArtwork, artwork);
             }
-            btnPlayPause.setText(playing ? "Pause" : "Play");
-            btnShuffle.setTextColor(shuffle ? ACCENT : TEXT_SECONDARY);
-            btnRepeat.setText(repeat == PlaybackService.REPEAT_ONE ? "Rep1"
-                    : (repeat == PlaybackService.REPEAT_ALL ? "RepAll" : "Rep"));
-            btnRepeat.setTextColor(repeat == PlaybackService.REPEAT_OFF ? TEXT_SECONDARY : ACCENT);
 
-            if (!isSeeking) {
-                miniSeek.setMax(Math.max(1, durMs));
-                miniSeek.setProgress(Math.max(0, Math.min(posMs, Math.max(1, durMs))));
+            int playRes = isPlayingNow ? R.drawable.ic_pause : R.drawable.ic_play;
+            miniPlayPause.setImageResource(playRes);
+            npPlayPause.setImageResource(playRes);
+            headerBadge.setText(isPlayingNow ? "Playing" : "Ad-Free");
+
+            npShuffle.setColorFilter(shuffle ? ACCENT : TEXT_SECONDARY);
+            npRepeat.setColorFilter(repeat == PlaybackService.REPEAT_OFF ? TEXT_SECONDARY : ACCENT);
+            npRepeat.setAlpha(repeat == PlaybackService.REPEAT_ONE ? 1.0f : 0.85f);
+
+            if (activeTrack != null) {
+                boolean fav = LibraryStore.isFavorite(MainActivity.this, activeTrack.id);
+                npFav.setImageResource(fav ? R.drawable.ic_heart_filled : R.drawable.ic_heart_outline);
             }
-            miniTime.setText(formatMs(posMs) + " / " + formatMs(durMs));
+
+            int safeMax = Math.max(1, durMs);
+            int safePos = Math.max(0, Math.min(posMs, safeMax));
+            miniProgress.setMax(safeMax);
+            miniProgress.setProgress(safePos);
+            if (!isSeeking) {
+                npSeek.setMax(safeMax);
+                npSeek.setProgress(safePos);
+                npTimeCurrent.setText(formatMs(posMs));
+            }
+            npTimeTotal.setText(formatMs(durMs));
         }
     };
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        setContentView(R.layout.activity_main);
+
         IntentFilter filter = new IntentFilter(PlaybackService.ACTION_STATE);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(playbackUpdates, filter, Context.RECEIVER_NOT_EXPORTED);
@@ -135,115 +181,102 @@ public final class MainActivity extends Activity {
             registerReceiver(playbackUpdates, filter);
         }
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG_DARK);
+        bindViews();
+        applySystemInsets();
+        setupNavigation();
+        setupPlayerControls();
 
-        root.addView(buildHeader());
-
-        tabControlsContainer = new LinearLayout(this);
-        tabControlsContainer.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(12);
-        tabControlsContainer.setPadding(pad, dp(4), pad, dp(4));
-        root.addView(tabControlsContainer);
-
-        mainScroll = new ScrollView(this);
-        listContainer = new LinearLayout(this);
-        listContainer.setOrientation(LinearLayout.VERTICAL);
-        listContainer.setPadding(pad, dp(4), pad, dp(12));
-        mainScroll.addView(listContainer);
-        root.addView(mainScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        root.addView(buildMiniPlayer());
-        root.addView(buildBottomNav());
-
-        setContentView(root);
-        switchTab(Tab.DISCOVER);
-        loadAudiusTracks("");
+        switchTab(Tab.HOME);
+        loadTrending();
         loadSavedImport();
         sendPlaybackAction(PlaybackService.ACTION_REQUEST_STATE);
     }
 
-    private View buildHeader() {
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.VERTICAL);
-        header.setBackgroundColor(BG_BAR);
-        header.setPadding(dp(16), dp(14), dp(16), dp(10));
+    private void bindViews() {
+        headerTitle = findViewById(R.id.headerTitle);
+        headerBadge = findViewById(R.id.headerBadge);
+        tabControls = findViewById(R.id.tabControls);
+        contentContainer = findViewById(R.id.contentContainer);
 
-        TextView title = new TextView(this);
-        title.setText("Open Music");
-        title.setTextColor(TEXT_PRIMARY);
-        title.setTextSize(22);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        header.addView(title);
+        miniPlayer = findViewById(R.id.miniPlayer);
+        miniArtwork = findViewById(R.id.miniArtwork);
+        miniTitle = findViewById(R.id.miniTitle);
+        miniArtist = findViewById(R.id.miniArtist);
+        miniPlayPause = findViewById(R.id.miniPlayPause);
+        miniProgress = findViewById(R.id.miniProgress);
 
-        headerStatus = new TextView(this);
-        headerStatus.setText("Ready • Ad-free Audius streaming");
-        headerStatus.setTextColor(TEXT_SECONDARY);
-        headerStatus.setTextSize(12);
-        headerStatus.setSingleLine(true);
-        headerStatus.setEllipsize(TextUtils.TruncateAt.END);
-        header.addView(headerStatus);
-        return header;
+        nowPlayingOverlay = findViewById(R.id.nowPlayingOverlay);
+        npArtwork = findViewById(R.id.npArtwork);
+        npTitle = findViewById(R.id.npTitle);
+        npArtist = findViewById(R.id.npArtist);
+        npFav = findViewById(R.id.npFav);
+        npSeek = findViewById(R.id.npSeek);
+        npTimeCurrent = findViewById(R.id.npTimeCurrent);
+        npTimeTotal = findViewById(R.id.npTimeTotal);
+        npShuffle = findViewById(R.id.npShuffle);
+        npPlayPause = findViewById(R.id.npPlayPause);
+        npRepeat = findViewById(R.id.npRepeat);
+
+        navHomeIcon = findViewById(R.id.navHomeIcon);
+        navSearchIcon = findViewById(R.id.navSearchIcon);
+        navLibraryIcon = findViewById(R.id.navLibraryIcon);
+        navImportIcon = findViewById(R.id.navImportIcon);
+        navHomeLabel = findViewById(R.id.navHomeLabel);
+        navSearchLabel = findViewById(R.id.navSearchLabel);
+        navLibraryLabel = findViewById(R.id.navLibraryLabel);
+        navImportLabel = findViewById(R.id.navImportLabel);
     }
 
-    private View buildMiniPlayer() {
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackgroundColor(BG_BAR);
-        panel.setPadding(dp(12), dp(8), dp(12), dp(8));
+    private void applySystemInsets() {
+        View mainShell = findViewById(R.id.mainShell);
+        View root = findViewById(R.id.rootContainer);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top = insets.getSystemWindowInsetTop();
+            int bottom = insets.getSystemWindowInsetBottom();
+            mainShell.setPadding(0, top, 0, bottom);
+            nowPlayingOverlay.setPadding(dp(20), top + dp(16), dp(20), bottom + dp(16));
+            return insets.consumeSystemWindowInsets();
+        });
+    }
 
-        LinearLayout infoRow = new LinearLayout(this);
-        infoRow.setOrientation(LinearLayout.HORIZONTAL);
-        infoRow.setGravity(Gravity.CENTER_VERTICAL);
+    private void setupNavigation() {
+        findViewById(R.id.navHome).setOnClickListener(v -> switchTab(Tab.HOME));
+        findViewById(R.id.navSearch).setOnClickListener(v -> switchTab(Tab.SEARCH));
+        findViewById(R.id.navLibrary).setOnClickListener(v -> switchTab(Tab.LIBRARY));
+        findViewById(R.id.navImport).setOnClickListener(v -> switchTab(Tab.IMPORT));
+    }
 
-        miniArtwork = new ImageView(this);
-        miniArtwork.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        miniArtwork.setBackgroundColor(BG_SURFACE);
-        miniArtwork.setImageResource(android.R.drawable.ic_media_play);
-        infoRow.addView(miniArtwork, new LinearLayout.LayoutParams(dp(44), dp(44)));
+    private void setupPlayerControls() {
+        miniPlayer.setOnClickListener(v -> nowPlayingOverlay.setVisibility(View.VISIBLE));
+        findViewById(R.id.npClose).setOnClickListener(v -> nowPlayingOverlay.setVisibility(View.GONE));
 
-        LinearLayout textCol = new LinearLayout(this);
-        textCol.setOrientation(LinearLayout.VERTICAL);
-        textCol.setPadding(dp(10), 0, dp(8), 0);
+        View.OnClickListener togglePlay = v -> sendPlaybackAction(
+                isPlayingNow ? PlaybackService.ACTION_PAUSE : PlaybackService.ACTION_RESUME);
+        miniPlayPause.setOnClickListener(togglePlay);
+        npPlayPause.setOnClickListener(togglePlay);
 
-        miniTitle = new TextView(this);
-        miniTitle.setText("Not playing");
-        miniTitle.setTextColor(TEXT_PRIMARY);
-        miniTitle.setTextSize(14);
-        miniTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        miniTitle.setSingleLine(true);
-        miniTitle.setEllipsize(TextUtils.TruncateAt.END);
-        textCol.addView(miniTitle);
+        findViewById(R.id.miniPrev).setOnClickListener(v -> sendPlaybackAction(PlaybackService.ACTION_PREV));
+        findViewById(R.id.miniNext).setOnClickListener(v -> sendPlaybackAction(PlaybackService.ACTION_NEXT));
+        findViewById(R.id.npPrev).setOnClickListener(v -> sendPlaybackAction(PlaybackService.ACTION_PREV));
+        findViewById(R.id.npNext).setOnClickListener(v -> sendPlaybackAction(PlaybackService.ACTION_NEXT));
+        npShuffle.setOnClickListener(v -> sendPlaybackAction(PlaybackService.ACTION_TOGGLE_SHUFFLE));
+        npRepeat.setOnClickListener(v -> sendPlaybackAction(PlaybackService.ACTION_TOGGLE_REPEAT));
 
-        miniArtist = new TextView(this);
-        miniArtist.setText("Choose a track");
-        miniArtist.setTextColor(TEXT_SECONDARY);
-        miniArtist.setTextSize(12);
-        miniArtist.setSingleLine(true);
-        miniArtist.setEllipsize(TextUtils.TruncateAt.END);
-        textCol.addView(miniArtist);
+        npFav.setOnClickListener(v -> {
+            if (activeTrack == null) return;
+            boolean fav = LibraryStore.toggleFavorite(this, activeTrack);
+            npFav.setImageResource(fav ? R.drawable.ic_heart_filled : R.drawable.ic_heart_outline);
+            if (currentTab == Tab.HOME || currentTab == Tab.LIBRARY) renderCurrentTab();
+        });
 
-        infoRow.addView(textCol, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        findViewById(R.id.npAddPlaylist).setOnClickListener(v -> {
+            if (activeTrack != null) promptAddToPlaylist(activeTrack);
+        });
 
-        miniTime = new TextView(this);
-        miniTime.setText("0:00 / 0:00");
-        miniTime.setTextColor(TEXT_SECONDARY);
-        miniTime.setTextSize(11);
-        infoRow.addView(miniTime);
-
-        panel.addView(infoRow);
-
-        miniSeek = new SeekBar(this);
-        miniSeek.setMax(100);
-        miniSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        npSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (fromUser) {
-                    miniTime.setText(formatMs(progress) + " / " + formatMs(seekBar.getMax()));
-                }
+                if (fromUser) npTimeCurrent.setText(formatMs(progress));
             }
 
             @Override
@@ -260,131 +293,221 @@ public final class MainActivity extends Activity {
                 startService(intent);
             }
         });
-        panel.addView(miniSeek, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        LinearLayout controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.HORIZONTAL);
-        controls.setGravity(Gravity.CENTER);
-
-        btnShuffle = makeControlButton("Shuf", v -> sendPlaybackAction(PlaybackService.ACTION_TOGGLE_SHUFFLE));
-        Button btnPrev = makeControlButton("Prev", v -> sendPlaybackAction(PlaybackService.ACTION_PREV));
-        btnPlayPause = makeControlButton("Play", v -> {
-            String action = "Pause".contentEquals(btnPlayPause.getText())
-                    ? PlaybackService.ACTION_PAUSE : PlaybackService.ACTION_RESUME;
-            sendPlaybackAction(action);
-        });
-        btnPlayPause.setTextColor(ACCENT);
-        Button btnNext = makeControlButton("Next", v -> sendPlaybackAction(PlaybackService.ACTION_NEXT));
-        btnRepeat = makeControlButton("Rep", v -> sendPlaybackAction(PlaybackService.ACTION_TOGGLE_REPEAT));
-
-        controls.addView(btnShuffle, new LinearLayout.LayoutParams(0, dp(36), 1f));
-        controls.addView(btnPrev, new LinearLayout.LayoutParams(0, dp(36), 1f));
-        controls.addView(btnPlayPause, new LinearLayout.LayoutParams(0, dp(36), 1.2f));
-        controls.addView(btnNext, new LinearLayout.LayoutParams(0, dp(36), 1f));
-        controls.addView(btnRepeat, new LinearLayout.LayoutParams(0, dp(36), 1f));
-        panel.addView(controls);
-
-        return panel;
-    }
-
-    private View buildBottomNav() {
-        LinearLayout nav = new LinearLayout(this);
-        nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setBackgroundColor(Color.parseColor("#0D0D0D"));
-        nav.setPadding(0, dp(4), 0, dp(4));
-
-        navDiscover = makeControlButton("Discover", v -> switchTab(Tab.DISCOVER));
-        navLibrary = makeControlButton("Library", v -> switchTab(Tab.LIBRARY));
-        navImport = makeControlButton("Import", v -> switchTab(Tab.IMPORT));
-
-        nav.addView(navDiscover, new LinearLayout.LayoutParams(0, dp(42), 1f));
-        nav.addView(navLibrary, new LinearLayout.LayoutParams(0, dp(42), 1f));
-        nav.addView(navImport, new LinearLayout.LayoutParams(0, dp(42), 1f));
-        return nav;
     }
 
     private void switchTab(Tab tab) {
         currentTab = tab;
-        navDiscover.setTextColor(tab == Tab.DISCOVER ? ACCENT : TEXT_SECONDARY);
-        navLibrary.setTextColor(tab == Tab.LIBRARY ? ACCENT : TEXT_SECONDARY);
-        navImport.setTextColor(tab == Tab.IMPORT ? ACCENT : TEXT_SECONDARY);
+        setNavHighlight(navHomeIcon, navHomeLabel, tab == Tab.HOME);
+        setNavHighlight(navSearchIcon, navSearchLabel, tab == Tab.SEARCH);
+        setNavHighlight(navLibraryIcon, navLibraryLabel, tab == Tab.LIBRARY);
+        setNavHighlight(navImportIcon, navImportLabel, tab == Tab.IMPORT);
         renderCurrentTab();
     }
 
+    private void setNavHighlight(ImageView icon, TextView label, boolean active) {
+        int color = active ? TEXT_PRIMARY : TEXT_SECONDARY;
+        icon.setColorFilter(active ? ACCENT : TEXT_SECONDARY);
+        label.setTextColor(color);
+        label.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+    }
+
     private void renderCurrentTab() {
-        tabControlsContainer.removeAllViews();
-        listContainer.removeAllViews();
-        if (currentTab == Tab.DISCOVER) {
-            renderDiscoverTab();
+        tabControls.removeAllViews();
+        contentContainer.removeAllViews();
+        if (currentTab == Tab.HOME) {
+            headerTitle.setText("Good evening");
+            renderHomeTab();
+        } else if (currentTab == Tab.SEARCH) {
+            headerTitle.setText("Search");
+            renderSearchTab();
         } else if (currentTab == Tab.LIBRARY) {
+            headerTitle.setText("Your Library");
             renderLibraryTab();
         } else {
+            headerTitle.setText("Spotify Import");
             renderImportTab();
         }
     }
 
-    private void renderDiscoverTab() {
-        EditText searchInput = makeInput("Search Audius tracks or artists...");
-        tabControlsContainer.addView(searchInput);
+    private void renderHomeTab() {
+        // 2x2 Spotify-style quick-access grid
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.addView(makeQuickTile("Liked Songs", "#5038A0", R.drawable.ic_heart_filled, v -> {
+            librarySection = LibrarySection.FAVORITES;
+            switchTab(Tab.LIBRARY);
+        }), new LinearLayout.LayoutParams(0, dp(52), 1f));
+        row1.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+        row1.addView(makeQuickTile("Recent Plays", "#1E6B52", R.drawable.ic_play, v -> {
+            librarySection = LibrarySection.HISTORY;
+            switchTab(Tab.LIBRARY);
+        }), new LinearLayout.LayoutParams(0, dp(52), 1f));
+        contentContainer.addView(row1);
 
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        btnRow.setPadding(0, dp(6), 0, 0);
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams r2Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        r2Lp.topMargin = dp(8);
+        row2.addView(makeQuickTile("Playlists", "#8D3B72", R.drawable.ic_library, v -> {
+            librarySection = LibrarySection.PLAYLISTS;
+            selectedPlaylistName = null;
+            switchTab(Tab.LIBRARY);
+        }), new LinearLayout.LayoutParams(0, dp(52), 1f));
+        row2.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+        row2.addView(makeQuickTile("Spotify ZIP", "#1D4E89", R.drawable.ic_import, v -> switchTab(Tab.IMPORT)),
+                new LinearLayout.LayoutParams(0, dp(52), 1f));
+        contentContainer.addView(row2, r2Lp);
 
-        Button searchBtn = makePillButton("Search", true,
-                v -> loadAudiusTracks(searchInput.getText().toString().trim()));
-        Button trendingBtn = makePillButton("Trending (50)", false,
-                v -> loadAudiusTracks(""));
-        btnRow.addView(searchBtn, new LinearLayout.LayoutParams(0, dp(38), 1f));
-        View spacer = new View(this);
-        btnRow.addView(spacer, new LinearLayout.LayoutParams(dp(8), 1));
-        btnRow.addView(trendingBtn, new LinearLayout.LayoutParams(0, dp(38), 1f));
-        tabControlsContainer.addView(btnRow);
+        if (trendingTracks.isEmpty()) {
+            addSectionHeader("Trending on Audius");
+            addEmptyMessage("Loading trending tracks...");
+            return;
+        }
 
-        showAudiusTrackList(discoverTracks, null);
+        // Horizontal carousel for top trending
+        addSectionHeader("Trending Now");
+        HorizontalScrollView hScroll = new HorizontalScrollView(this);
+        hScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout carousel = new LinearLayout(this);
+        carousel.setOrientation(LinearLayout.HORIZONTAL);
+        LayoutInflater inflater = LayoutInflater.from(this);
+        int topCount = Math.min(10, trendingTracks.size());
+        for (int i = 0; i < topCount; i++) {
+            final int idx = i;
+            AudiusApi.Track t = trendingTracks.get(i);
+            View card = inflater.inflate(R.layout.item_trending_card, carousel, false);
+            ArtworkLoader.load(card.findViewById(R.id.cardArtwork), t.artworkUrl);
+            ((TextView) card.findViewById(R.id.cardTitle)).setText(t.title);
+            ((TextView) card.findViewById(R.id.cardArtist)).setText(t.artist);
+            card.setOnClickListener(v -> playQueue(trendingTracks, idx));
+            carousel.addView(card);
+        }
+        hScroll.addView(carousel);
+        contentContainer.addView(hScroll);
+
+        addSectionHeader("Popular Tracks");
+        addTrackRows(trendingTracks, null);
+    }
+
+    private void renderSearchTab() {
+        LinearLayout searchBox = new LinearLayout(this);
+        searchBox.setOrientation(LinearLayout.HORIZONTAL);
+        searchBox.setGravity(Gravity.CENTER_VERTICAL);
+        searchBox.setBackgroundResource(R.drawable.bg_search_bar);
+        searchBox.setPadding(dp(12), dp(4), dp(8), dp(4));
+
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.ic_search);
+        icon.setColorFilter(Color.parseColor("#121212"));
+        searchBox.addView(icon, new LinearLayout.LayoutParams(dp(20), dp(20)));
+
+        EditText searchInput = new EditText(this);
+        searchInput.setSingleLine(true);
+        searchInput.setText(lastSearchQuery);
+        searchInput.setHint("Artists, songs, or genres");
+        searchInput.setHintTextColor(Color.parseColor("#666666"));
+        searchInput.setTextColor(Color.parseColor("#121212"));
+        searchInput.setTextSize(14);
+        searchInput.setBackgroundColor(Color.TRANSPARENT);
+        searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchInput.setPadding(dp(10), dp(8), dp(8), dp(8));
+
+        Runnable doSearch = () -> {
+            String q = searchInput.getText().toString().trim();
+            lastSearchQuery = q;
+            hideKeyboard(searchInput);
+            performSearch(q);
+        };
+
+        searchInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH
+                    || actionId == EditorInfo.IME_ACTION_DONE
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                    && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                doSearch.run();
+                return true;
+            }
+            return false;
+        });
+
+        searchBox.addView(searchInput, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView goBtn = new TextView(this);
+        goBtn.setText("Search");
+        goBtn.setTextColor(Color.parseColor("#121212"));
+        goBtn.setTextSize(13);
+        goBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        goBtn.setPadding(dp(10), dp(6), dp(8), dp(6));
+        goBtn.setOnClickListener(v -> doSearch.run());
+        searchBox.addView(goBtn);
+
+        tabControls.addView(searchBox);
+
+        // Quick genre chips
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        chipScroll.setPadding(0, dp(10), 0, 0);
+        LinearLayout chips = new LinearLayout(this);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        String[] genres = {"Electronic", "Hip-Hop", "Lo-Fi", "Rock", "Pop", "Ambient", "House"};
+        for (String g : genres) {
+            TextView chip = makeChip(g, g.equalsIgnoreCase(lastSearchQuery), v -> {
+                lastSearchQuery = g;
+                searchInput.setText(g);
+                hideKeyboard(searchInput);
+                performSearch(g);
+            });
+            chips.addView(chip);
+        }
+        chipScroll.addView(chips);
+        tabControls.addView(chipScroll);
+
+        if (searchResults.isEmpty()) {
+            addEmptyMessage(lastSearchQuery.isEmpty()
+                    ? "Search Audius or tap a genre above."
+                    : "No playable tracks found for \"" + lastSearchQuery + "\".");
+        } else {
+            addTrackRows(searchResults, null);
+        }
     }
 
     private void renderLibraryTab() {
-        LinearLayout subTabs = new LinearLayout(this);
-        subTabs.setOrientation(LinearLayout.HORIZONTAL);
-
-        Button favBtn = makePillButton("Favorites", librarySection == LibrarySection.FAVORITES, v -> {
+        LinearLayout chips = new LinearLayout(this);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        chips.addView(makeChip("Favorites", librarySection == LibrarySection.FAVORITES, v -> {
             librarySection = LibrarySection.FAVORITES;
             selectedPlaylistName = null;
             renderCurrentTab();
-        });
-        Button histBtn = makePillButton("History", librarySection == LibrarySection.HISTORY, v -> {
+        }));
+        chips.addView(makeChip("History", librarySection == LibrarySection.HISTORY, v -> {
             librarySection = LibrarySection.HISTORY;
             selectedPlaylistName = null;
             renderCurrentTab();
-        });
-        Button plBtn = makePillButton("Playlists", librarySection == LibrarySection.PLAYLISTS, v -> {
+        }));
+        chips.addView(makeChip("Playlists", librarySection == LibrarySection.PLAYLISTS, v -> {
             librarySection = LibrarySection.PLAYLISTS;
             selectedPlaylistName = null;
             renderCurrentTab();
-        });
-
-        subTabs.addView(favBtn, new LinearLayout.LayoutParams(0, dp(36), 1f));
-        subTabs.addView(new View(this), new LinearLayout.LayoutParams(dp(6), 1));
-        subTabs.addView(histBtn, new LinearLayout.LayoutParams(0, dp(36), 1f));
-        subTabs.addView(new View(this), new LinearLayout.LayoutParams(dp(6), 1));
-        subTabs.addView(plBtn, new LinearLayout.LayoutParams(0, dp(36), 1f));
-        tabControlsContainer.addView(subTabs);
+        }));
+        tabControls.addView(chips);
 
         if (librarySection == LibrarySection.FAVORITES) {
             List<AudiusApi.Track> favs = LibraryStore.loadFavorites(this);
             if (favs.isEmpty()) {
-                addEmptyMessage("No favorites yet. Tap ♡ on any track to save it.");
+                addEmptyMessage("No liked songs yet. Tap ♡ on any track.");
             } else {
-                showAudiusTrackList(favs, null);
+                addPlayAllBanner(favs, "Liked Songs (" + favs.size() + ")");
+                addTrackRows(favs, null);
             }
         } else if (librarySection == LibrarySection.HISTORY) {
             List<AudiusApi.Track> hist = LibraryStore.loadHistory(this);
             if (hist.isEmpty()) {
-                addEmptyMessage("No listening history yet.");
+                addEmptyMessage("Your recently played tracks will appear here.");
             } else {
-                showAudiusTrackList(hist, null);
+                addPlayAllBanner(hist, "Recently Played (" + hist.size() + ")");
+                addTrackRows(hist, null);
             }
         } else {
             renderPlaylistsSection();
@@ -403,34 +526,31 @@ public final class MainActivity extends Activity {
             }
             LinearLayout top = new LinearLayout(this);
             top.setOrientation(LinearLayout.HORIZONTAL);
-            top.setPadding(0, dp(6), 0, 0);
-            Button back = makePillButton("← All Playlists", false, v -> {
+            top.setPadding(0, dp(8), 0, 0);
+            top.addView(makeChip("← Back", false, v -> {
                 selectedPlaylistName = null;
                 renderCurrentTab();
-            });
-            top.addView(back, new LinearLayout.LayoutParams(0, dp(36), 1f));
+            }));
             if (active != null && !active.tracks.isEmpty()) {
-                top.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
                 final List<AudiusApi.Track> list = active.tracks;
-                Button playAll = makePillButton("Play All (" + list.size() + ")", true,
-                        v -> playQueue(list, 0));
-                top.addView(playAll, new LinearLayout.LayoutParams(0, dp(36), 1f));
+                top.addView(makeChip("Play All (" + list.size() + ")", true, v -> playQueue(list, 0)));
             }
-            tabControlsContainer.addView(top);
+            tabControls.addView(top);
 
+            addSectionHeader(selectedPlaylistName);
             if (active == null || active.tracks.isEmpty()) {
                 addEmptyMessage("This playlist is empty. Tap + on any track to add songs.");
             } else {
-                showAudiusTrackList(active.tracks, active.name);
+                addTrackRows(active.tracks, active.name);
             }
             return;
         }
 
-        Button createBtn = makePillButton("+ Create New Playlist", true, v -> promptCreatePlaylist());
+        TextView createBtn = makePillAction("+ Create Playlist", true, v -> promptCreatePlaylist());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
         lp.topMargin = dp(8);
-        tabControlsContainer.addView(createBtn, lp);
+        tabControls.addView(createBtn, lp);
 
         List<LibraryStore.Playlist> playlists = LibraryStore.loadPlaylists(this);
         if (playlists.isEmpty()) {
@@ -438,55 +558,75 @@ public final class MainActivity extends Activity {
             return;
         }
         for (LibraryStore.Playlist p : playlists) {
-            LinearLayout card = makeCardRow();
-            TextView info = new TextView(this);
-            info.setText(p.name + "\n" + p.tracks.size() + " tracks");
-            info.setTextColor(TEXT_PRIMARY);
-            info.setTextSize(14);
-            info.setOnClickListener(v -> {
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.HORIZONTAL);
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setBackgroundResource(R.drawable.bg_card);
+            card.setPadding(dp(14), dp(12), dp(12), dp(12));
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            cLp.bottomMargin = dp(8);
+
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            TextView name = new TextView(this);
+            name.setText(p.name);
+            name.setTextColor(TEXT_PRIMARY);
+            name.setTextSize(15);
+            name.setTypeface(Typeface.DEFAULT_BOLD);
+            col.addView(name);
+
+            TextView count = new TextView(this);
+            count.setText(p.tracks.size() + " tracks");
+            count.setTextColor(TEXT_SECONDARY);
+            count.setTextSize(12);
+            col.addView(count);
+
+            col.setOnClickListener(v -> {
                 selectedPlaylistName = p.name;
                 renderCurrentTab();
             });
-            card.addView(info, new LinearLayout.LayoutParams(0,
+            card.addView(col, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            Button del = makeControlButton("Del", v -> {
+            TextView del = new TextView(this);
+            del.setText("Delete");
+            del.setTextColor(Color.parseColor("#FF6B6B"));
+            del.setTextSize(12);
+            del.setPadding(dp(10), dp(6), dp(4), dp(6));
+            del.setOnClickListener(v -> {
                 LibraryStore.deletePlaylist(this, p.name);
                 renderCurrentTab();
             });
-            del.setTextColor(Color.parseColor("#FF6B6B"));
-            card.addView(del, new LinearLayout.LayoutParams(dp(54), dp(36)));
-            listContainer.addView(card);
+            card.addView(del);
+            contentContainer.addView(card, cLp);
         }
     }
 
     private void renderImportTab() {
-        Button pickFile = makePillButton("Import Spotify ZIP / JSON", true, v -> {
+        TextView pickFile = makePillAction("Import Spotify ZIP / JSON", true, v -> {
             Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             pick.setType("*/*");
             pick.addCategory(Intent.CATEGORY_OPENABLE);
             startActivityForResult(pick, IMPORT_REQUEST);
         });
-        tabControlsContainer.addView(pickFile, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
+        tabControls.addView(pickFile, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
 
         if (imported.isEmpty()) {
-            addEmptyMessage("No Spotify export imported yet.\nUse Spotify Account Privacy → Download your data.");
+            addEmptyMessage("No Spotify export imported yet.\nGo to Spotify Account Privacy → Download your data.");
             return;
         }
 
         Set<String> playlistNames = new LinkedHashSet<>();
         playlistNames.add("All");
-        for (SpotifyExport.Track t : imported) {
-            playlistNames.add(t.playlist);
-        }
+        for (SpotifyExport.Track t : imported) playlistNames.add(t.playlist);
         List<String> spinnerItems = new ArrayList<>(playlistNames);
         Spinner playlistSpinner = new Spinner(this);
         ArrayAdapter<String> adapter = new ArrayAdapter<>(
                 this, android.R.layout.simple_spinner_dropdown_item, spinnerItems);
         playlistSpinner.setAdapter(adapter);
-        int selectedIdx = Math.max(0, spinnerItems.indexOf(selectedImportPlaylist));
-        playlistSpinner.setSelection(selectedIdx, false);
+        playlistSpinner.setSelection(Math.max(0, spinnerItems.indexOf(selectedImportPlaylist)), false);
         playlistSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
@@ -494,7 +634,7 @@ public final class MainActivity extends Activity {
                 if (!chosen.equals(selectedImportPlaylist)) {
                     selectedImportPlaylist = chosen;
                     importVisibleLimit = IMPORT_PAGE_SIZE;
-                    renderImportList(getFilterText());
+                    renderImportList(getImportFilterText());
                 }
             }
 
@@ -504,45 +644,55 @@ public final class MainActivity extends Activity {
         });
         LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        spLp.topMargin = dp(6);
-        tabControlsContainer.addView(playlistSpinner, spLp);
+        spLp.topMargin = dp(8);
+        tabControls.addView(playlistSpinner, spLp);
 
-        EditText filterInput = makeInput("Filter imported songs...");
+        EditText filterInput = new EditText(this);
         filterInput.setTag("import_filter");
+        filterInput.setSingleLine(true);
+        filterInput.setHint("Filter imported songs (press Enter)");
+        filterInput.setHintTextColor(TEXT_SECONDARY);
+        filterInput.setTextColor(TEXT_PRIMARY);
+        filterInput.setTextSize(14);
+        filterInput.setBackgroundResource(R.drawable.bg_card);
+        filterInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        filterInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        filterInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                    && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                importVisibleLimit = IMPORT_PAGE_SIZE;
+                hideKeyboard(filterInput);
+                renderImportList(filterInput.getText().toString().trim());
+                return true;
+            }
+            return false;
+        });
         LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        fLp.topMargin = dp(6);
-        tabControlsContainer.addView(filterInput, fLp);
+        fLp.topMargin = dp(8);
+        tabControls.addView(filterInput, fLp);
 
         LinearLayout actionRow = new LinearLayout(this);
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
-        actionRow.setPadding(0, dp(6), 0, 0);
+        actionRow.setPadding(0, dp(8), 0, 0);
 
-        Button applyFilter = makePillButton("Filter", false, v -> {
-            importVisibleLimit = IMPORT_PAGE_SIZE;
-            renderImportList(filterInput.getText().toString().trim());
-        });
-        Button scanBtn = makePillButton(scanningMatches ? "Scanning..." : "Scan 25", false,
+        TextView scanBtn = makePillAction(scanningMatches ? "Scanning..." : "Scan 25", false,
                 v -> scanVisibleMatches(filterInput.getText().toString().trim()));
-        Button playMatchedBtn = makePillButton("Play Matched", true,
+        TextView playMatchedBtn = makePillAction("Play Matched", true,
                 v -> playAllMatched(filterInput.getText().toString().trim()));
 
-        actionRow.addView(applyFilter, new LinearLayout.LayoutParams(0, dp(36), 1f));
-        actionRow.addView(new View(this), new LinearLayout.LayoutParams(dp(6), 1));
-        actionRow.addView(scanBtn, new LinearLayout.LayoutParams(0, dp(36), 1f));
-        actionRow.addView(new View(this), new LinearLayout.LayoutParams(dp(6), 1));
-        actionRow.addView(playMatchedBtn, new LinearLayout.LayoutParams(0, dp(36), 1.2f));
-        tabControlsContainer.addView(actionRow);
+        actionRow.addView(scanBtn, new LinearLayout.LayoutParams(0, dp(38), 1f));
+        actionRow.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+        actionRow.addView(playMatchedBtn, new LinearLayout.LayoutParams(0, dp(38), 1.2f));
+        tabControls.addView(actionRow);
 
         renderImportList("");
     }
 
-    private String getFilterText() {
-        View v = tabControlsContainer.findViewWithTag("import_filter");
-        if (v instanceof EditText) {
-            return ((EditText) v).getText().toString().trim();
-        }
-        return "";
+    private String getImportFilterText() {
+        View v = tabControls.findViewWithTag("import_filter");
+        return v instanceof EditText ? ((EditText) v).getText().toString().trim() : "";
     }
 
     private List<SpotifyExport.Track> getFilteredImports(String filter) {
@@ -561,7 +711,7 @@ public final class MainActivity extends Activity {
     }
 
     private void renderImportList(String filter) {
-        listContainer.removeAllViews();
+        contentContainer.removeAllViews();
         List<SpotifyExport.Track> filtered = getFilteredImports(filter);
         int limit = Math.min(importVisibleLimit, filtered.size());
         int matchedCount = 0;
@@ -570,61 +720,65 @@ public final class MainActivity extends Activity {
         }
 
         TextView summary = new TextView(this);
-        summary.setText(filtered.size() + " songs in \"" + selectedImportPlaylist + "\" • "
-                + matchedCount + " matched on Audius");
+        summary.setText(filtered.size() + " songs • " + matchedCount + " matched on Audius");
         summary.setTextColor(TEXT_SECONDARY);
         summary.setTextSize(12);
-        summary.setPadding(dp(4), dp(4), dp(4), dp(8));
-        listContainer.addView(summary);
+        summary.setPadding(0, dp(4), 0, dp(8));
+        contentContainer.addView(summary);
 
         for (int i = 0; i < limit; i++) {
             SpotifyExport.Track item = filtered.get(i);
             AudiusApi.Track cached = matchedCache.get(cacheKey(item));
 
-            LinearLayout card = makeCardRow();
-            LinearLayout textCol = new LinearLayout(this);
-            textCol.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.HORIZONTAL);
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setBackgroundResource(R.drawable.bg_card);
+            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(6);
+
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
 
             TextView tView = new TextView(this);
             tView.setText(item.title);
             tView.setTextColor(TEXT_PRIMARY);
             tView.setTextSize(14);
             tView.setTypeface(Typeface.DEFAULT_BOLD);
-            textCol.addView(tView);
+            tView.setMaxLines(1);
+            tView.setEllipsize(TextUtils.TruncateAt.END);
+            col.addView(tView);
 
             TextView aView = new TextView(this);
             aView.setText(item.artist + " • " + item.playlist);
             aView.setTextColor(TEXT_SECONDARY);
             aView.setTextSize(12);
-            textCol.addView(aView);
+            aView.setMaxLines(1);
+            aView.setEllipsize(TextUtils.TruncateAt.END);
+            col.addView(aView);
 
-            card.addView(textCol, new LinearLayout.LayoutParams(0,
+            card.addView(col, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             TextView badge = new TextView(this);
-            if (cached != null) {
-                badge.setText("Playable");
-                badge.setTextColor(ACCENT);
-            } else {
-                badge.setText("Find");
-                badge.setTextColor(TEXT_SECONDARY);
-            }
+            badge.setText(cached != null ? "Play" : "Find");
+            badge.setTextColor(cached != null ? ACCENT : TEXT_SECONDARY);
             badge.setTextSize(12);
-            badge.setPadding(dp(8), 0, dp(4), 0);
+            badge.setTypeface(Typeface.DEFAULT_BOLD);
+            badge.setPadding(dp(10), 0, 0, 0);
             card.addView(badge);
 
             card.setOnClickListener(v -> {
-                if (cached != null) {
-                    playSingle(cached);
-                } else {
-                    findImportedTrack(item);
-                }
+                if (cached != null) playSingle(cached);
+                else findImportedTrack(item);
             });
-            listContainer.addView(card);
+            contentContainer.addView(card, lp);
         }
 
         if (limit < filtered.size()) {
-            Button more = makePillButton("Show more (" + (filtered.size() - limit) + " remaining)",
+            TextView more = makePillAction("Load more (" + (filtered.size() - limit) + " left)",
                     false, v -> {
                         importVisibleLimit += IMPORT_PAGE_SIZE;
                         renderImportList(filter);
@@ -632,8 +786,95 @@ public final class MainActivity extends Activity {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
             lp.topMargin = dp(8);
-            listContainer.addView(more, lp);
+            contentContainer.addView(more, lp);
         }
+    }
+
+    private void addTrackRows(List<AudiusApi.Track> tracks, String removableFromPlaylist) {
+        LayoutInflater inflater = LayoutInflater.from(this);
+        for (int i = 0; i < tracks.size(); i++) {
+            final int index = i;
+            AudiusApi.Track track = tracks.get(i);
+            View row = inflater.inflate(R.layout.item_track, contentContainer, false);
+
+            ArtworkLoader.load(row.findViewById(R.id.trackArtwork), track.artworkUrl);
+            ((TextView) row.findViewById(R.id.trackTitle)).setText(track.title);
+            String dur = track.durationSec > 0 ? " • " + formatMs(track.durationSec * 1000) : "";
+            ((TextView) row.findViewById(R.id.trackSubtitle)).setText(track.artist + dur);
+
+            ImageButton favBtn = row.findViewById(R.id.trackFav);
+            boolean fav = LibraryStore.isFavorite(this, track.id);
+            favBtn.setImageResource(fav ? R.drawable.ic_heart_filled : R.drawable.ic_heart_outline);
+            favBtn.setOnClickListener(v -> {
+                boolean nowFav = LibraryStore.toggleFavorite(this, track);
+                favBtn.setImageResource(nowFav ? R.drawable.ic_heart_filled : R.drawable.ic_heart_outline);
+                if (currentTab == Tab.LIBRARY && librarySection == LibrarySection.FAVORITES) {
+                    renderCurrentTab();
+                }
+            });
+
+            ImageButton actionBtn = row.findViewById(R.id.trackAction);
+            if (removableFromPlaylist != null) {
+                actionBtn.setImageResource(android.R.drawable.ic_menu_close_clear_cancel);
+                actionBtn.setOnClickListener(v -> {
+                    LibraryStore.removeTrackFromPlaylist(this, removableFromPlaylist, track.id);
+                    renderCurrentTab();
+                });
+            } else {
+                actionBtn.setImageResource(R.drawable.ic_add);
+                actionBtn.setOnClickListener(v -> promptAddToPlaylist(track));
+            }
+
+            row.setOnClickListener(v -> playQueue(tracks, index));
+            contentContainer.addView(row);
+        }
+    }
+
+    private void loadTrending() {
+        worker.execute(() -> {
+            try {
+                List<AudiusApi.Track> tracks = AudiusApi.load("");
+                runOnUiThread(() -> {
+                    if (isFinishing()) return;
+                    trendingTracks = tracks;
+                    if (currentTab == Tab.HOME) renderCurrentTab();
+                });
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (!isFinishing() && currentTab == Tab.HOME && trendingTracks.isEmpty()) {
+                        contentContainer.removeAllViews();
+                        renderHomeTab();
+                    }
+                });
+            }
+        });
+    }
+
+    private void performSearch(String query) {
+        if (query.isEmpty()) {
+            searchResults.clear();
+            if (currentTab == Tab.SEARCH) renderCurrentTab();
+            return;
+        }
+        int current = ++requestId;
+        headerBadge.setText("Searching...");
+        worker.execute(() -> {
+            try {
+                List<AudiusApi.Track> tracks = AudiusApi.load(query);
+                runOnUiThread(() -> {
+                    if (current != requestId || isFinishing()) return;
+                    searchResults = tracks;
+                    headerBadge.setText(isPlayingNow ? "Playing" : "Ad-Free");
+                    if (currentTab == Tab.SEARCH) renderCurrentTab();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (current == requestId && !isFinishing()) {
+                        headerBadge.setText("Offline");
+                    }
+                });
+            }
+        });
     }
 
     private void scanVisibleMatches(String filter) {
@@ -646,35 +887,22 @@ public final class MainActivity extends Activity {
                 if (toScan.size() >= 25) break;
             }
         }
-        if (toScan.isEmpty()) {
-            headerStatus.setText("Visible songs are already scanned.");
-            return;
-        }
+        if (toScan.isEmpty()) return;
         scanningMatches = true;
-        headerStatus.setText("Scanning " + toScan.size() + " songs on Audius...");
+        headerBadge.setText("Scanning...");
         worker.execute(() -> {
-            int found = 0;
-            for (int i = 0; i < toScan.size(); i++) {
-                SpotifyExport.Track t = toScan.get(i);
+            for (SpotifyExport.Track t : toScan) {
                 try {
                     AudiusApi.MatchResult res = AudiusApi.findMatches(t);
                     matchedCache.put(cacheKey(t), res.exact);
-                    if (res.exact != null) found++;
                 } catch (Exception ignored) {
                 }
-                int idx = i + 1;
-                int f = found;
-                runOnUiThread(() -> {
-                    if (!isFinishing()) {
-                        headerStatus.setText("Scanned " + idx + "/" + toScan.size()
-                                + " (" + f + " exact matches)");
-                    }
-                });
             }
             scanningMatches = false;
             runOnUiThread(() -> {
-                if (!isFinishing() && currentTab == Tab.IMPORT) {
-                    renderImportList(getFilterText());
+                if (!isFinishing()) {
+                    headerBadge.setText(isPlayingNow ? "Playing" : "Ad-Free");
+                    if (currentTab == Tab.IMPORT) renderImportList(getImportFilterText());
                 }
             });
         });
@@ -687,130 +915,26 @@ public final class MainActivity extends Activity {
             AudiusApi.Track match = matchedCache.get(cacheKey(t));
             if (match != null) playable.add(match);
         }
-        if (playable.isEmpty()) {
-            headerStatus.setText("No matched tracks yet. Tap 'Scan 25' or tap a song first.");
-            return;
-        }
-        playQueue(playable, 0);
-    }
-
-    private void showAudiusTrackList(List<AudiusApi.Track> tracks, String removableFromPlaylist) {
-        listContainer.removeAllViews();
-        if (tracks.isEmpty()) {
-            addEmptyMessage("No tracks to display.");
-            return;
-        }
-        for (int i = 0; i < tracks.size(); i++) {
-            final int index = i;
-            AudiusApi.Track track = tracks.get(i);
-            LinearLayout card = makeCardRow();
-
-            ImageView art = new ImageView(this);
-            art.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            art.setBackgroundColor(BG_DARK);
-            ArtworkLoader.load(art, track.artworkUrl);
-            card.addView(art, new LinearLayout.LayoutParams(dp(48), dp(48)));
-
-            LinearLayout textCol = new LinearLayout(this);
-            textCol.setOrientation(LinearLayout.VERTICAL);
-            textCol.setPadding(dp(10), 0, dp(6), 0);
-
-            TextView tView = new TextView(this);
-            tView.setText(track.title);
-            tView.setTextColor(TEXT_PRIMARY);
-            tView.setTextSize(14);
-            tView.setTypeface(Typeface.DEFAULT_BOLD);
-            tView.setSingleLine(true);
-            tView.setEllipsize(TextUtils.TruncateAt.END);
-            textCol.addView(tView);
-
-            String dur = track.durationSec > 0 ? " • " + formatMs(track.durationSec * 1000) : "";
-            TextView aView = new TextView(this);
-            aView.setText(track.artist + dur);
-            aView.setTextColor(TEXT_SECONDARY);
-            aView.setTextSize(12);
-            aView.setSingleLine(true);
-            aView.setEllipsize(TextUtils.TruncateAt.END);
-            textCol.addView(aView);
-
-            card.addView(textCol, new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            boolean fav = LibraryStore.isFavorite(this, track.id);
-            Button favBtn = makeControlButton(fav ? "♥" : "♡", v -> {
-                boolean nowFav = LibraryStore.toggleFavorite(this, track);
-                ((Button) v).setText(nowFav ? "♥" : "♡");
-                ((Button) v).setTextColor(nowFav ? ACCENT : TEXT_SECONDARY);
-                if (currentTab == Tab.LIBRARY && librarySection == LibrarySection.FAVORITES) {
-                    renderCurrentTab();
-                }
-            });
-            favBtn.setTextColor(fav ? ACCENT : TEXT_SECONDARY);
-            card.addView(favBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
-
-            if (removableFromPlaylist != null) {
-                Button remBtn = makeControlButton("✕", v -> {
-                    LibraryStore.removeTrackFromPlaylist(this, removableFromPlaylist, track.id);
-                    renderCurrentTab();
-                });
-                remBtn.setTextColor(Color.parseColor("#FF6B6B"));
-                card.addView(remBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
-            } else {
-                Button addBtn = makeControlButton("+", v -> promptAddToPlaylist(track));
-                card.addView(addBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
-            }
-
-            card.setOnClickListener(v -> playQueue(tracks, index));
-            listContainer.addView(card);
-        }
-    }
-
-    private void loadAudiusTracks(String query) {
-        int current = ++requestId;
-        headerStatus.setText(query.isEmpty() ? "Loading trending tracks..." : "Searching Audius...");
-        worker.execute(() -> {
-            try {
-                List<AudiusApi.Track> tracks = AudiusApi.load(query);
-                runOnUiThread(() -> {
-                    if (current != requestId || isFinishing()) return;
-                    discoverTracks = tracks;
-                    if (currentTab == Tab.DISCOVER) {
-                        showAudiusTrackList(discoverTracks, null);
-                    }
-                    headerStatus.setText(tracks.isEmpty() ? "No playable tracks found."
-                            : tracks.size() + " tracks from Audius");
-                });
-            } catch (Exception error) {
-                runOnUiThread(() -> {
-                    if (current == requestId && !isFinishing()) {
-                        headerStatus.setText("Could not load Audius tracks. Check your connection.");
-                    }
-                });
-            }
-        });
+        if (!playable.isEmpty()) playQueue(playable, 0);
     }
 
     private void findImportedTrack(SpotifyExport.Track source) {
-        headerStatus.setText("Searching Audius for " + source.title + "...");
+        headerBadge.setText("Matching...");
         worker.execute(() -> {
             try {
                 AudiusApi.MatchResult res = AudiusApi.findMatches(source);
                 runOnUiThread(() -> {
                     if (isFinishing()) return;
+                    headerBadge.setText(isPlayingNow ? "Playing" : "Ad-Free");
                     if (res.exact != null) {
                         matchedCache.put(cacheKey(source), res.exact);
                         playSingle(res.exact);
-                        if (currentTab == Tab.IMPORT) renderImportList(getFilterText());
-                    } else if (res.alternatives.isEmpty()) {
-                        headerStatus.setText("No Audius match found for " + source.title + ".");
-                    } else {
+                        if (currentTab == Tab.IMPORT) renderImportList(getImportFilterText());
+                    } else if (!res.alternatives.isEmpty()) {
                         showAlternativeDialog(source, res.alternatives);
                     }
                 });
-            } catch (Exception error) {
-                runOnUiThread(() -> {
-                    if (!isFinishing()) headerStatus.setText("Audius search unavailable.");
-                });
+            } catch (Exception ignored) {
             }
         });
     }
@@ -828,7 +952,7 @@ public final class MainActivity extends Activity {
                     AudiusApi.Track chosen = options.get(which);
                     matchedCache.put(cacheKey(source), chosen);
                     playSingle(chosen);
-                    if (currentTab == Tab.IMPORT) renderImportList(getFilterText());
+                    if (currentTab == Tab.IMPORT) renderImportList(getImportFilterText());
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
@@ -863,10 +987,7 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < playlists.size(); i++) names[i] = playlists.get(i).name;
         new AlertDialog.Builder(this)
                 .setTitle("Add to playlist")
-                .setItems(names, (d, which) -> {
-                    LibraryStore.addTrackToPlaylist(this, names[which], track);
-                    headerStatus.setText("Added \"" + track.title + "\" to " + names[which]);
-                })
+                .setItems(names, (d, which) -> LibraryStore.addTrackToPlaylist(this, names[which], track))
                 .show();
     }
 
@@ -879,7 +1000,6 @@ public final class MainActivity extends Activity {
         intent.putExtra(PlaybackService.EXTRA_ARTIST, track.artist);
         intent.putExtra(PlaybackService.EXTRA_ARTWORK, track.artworkUrl);
         startForegroundService(intent);
-        headerStatus.setText("Loading " + track.title + "...");
     }
 
     private void playQueue(List<AudiusApi.Track> tracks, int startIndex) {
@@ -908,7 +1028,6 @@ public final class MainActivity extends Activity {
         intent.putStringArrayListExtra(PlaybackService.EXTRA_ARTWORKS, artworks);
         intent.putExtra(PlaybackService.EXTRA_INDEX, adjustedIndex);
         startForegroundService(intent);
-        headerStatus.setText("Loading " + tracks.get(startIndex).title + "...");
     }
 
     private void sendPlaybackAction(String action) {
@@ -930,7 +1049,6 @@ public final class MainActivity extends Activity {
                 List<SpotifyExport.Track> saved = SpotifyExport.deserialize(output.toByteArray());
                 runOnUiThread(() -> {
                     imported = saved;
-                    navImport.setText(saved.isEmpty() ? "Import" : "Import (" + saved.size() + ")");
                     if (currentTab == Tab.IMPORT) renderCurrentTab();
                 });
             } catch (Exception ignored) {
@@ -944,7 +1062,6 @@ public final class MainActivity extends Activity {
         if (requestCode != IMPORT_REQUEST || resultCode != RESULT_OK
                 || data == null || data.getData() == null) return;
         Uri file = data.getData();
-        headerStatus.setText("Reading Spotify export...");
         worker.execute(() -> {
             try (InputStream input = getContentResolver().openInputStream(file)) {
                 if (input == null) throw new IllegalStateException("Cannot open file");
@@ -957,72 +1074,84 @@ public final class MainActivity extends Activity {
                     imported = tracks;
                     selectedImportPlaylist = "All";
                     importVisibleLimit = IMPORT_PAGE_SIZE;
-                    navImport.setText("Import (" + tracks.size() + ")");
-                    headerStatus.setText("Imported " + tracks.size() + " songs.");
                     switchTab(Tab.IMPORT);
                 });
-            } catch (Exception error) {
-                runOnUiThread(() -> headerStatus.setText("Import failed: " + error.getMessage()));
+            } catch (Exception ignored) {
             }
         });
     }
 
-    private LinearLayout makeCardRow() {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(10), dp(8), dp(8), dp(8));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(BG_SURFACE);
-        bg.setCornerRadius(dp(10));
-        row.setBackground(bg);
+    private LinearLayout makeQuickTile(String title, String accentHex, int iconRes, View.OnClickListener listener) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.HORIZONTAL);
+        tile.setGravity(Gravity.CENTER_VERTICAL);
+        tile.setBackgroundResource(R.drawable.bg_card);
+        tile.setOnClickListener(listener);
+
+        ImageView colorBox = new ImageView(this);
+        colorBox.setBackgroundColor(Color.parseColor(accentHex));
+        colorBox.setImageResource(iconRes);
+        colorBox.setColorFilter(Color.WHITE);
+        colorBox.setPadding(dp(14), dp(14), dp(14), dp(14));
+        tile.addView(colorBox, new LinearLayout.LayoutParams(dp(52), ViewGroup.LayoutParams.MATCH_PARENT));
+
+        TextView label = new TextView(this);
+        label.setText(title);
+        label.setTextColor(TEXT_PRIMARY);
+        label.setTextSize(13);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setMaxLines(1);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        label.setPadding(dp(10), 0, dp(8), 0);
+        tile.addView(label, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return tile;
+    }
+
+    private TextView makeChip(String text, boolean selected, View.OnClickListener listener) {
+        TextView chip = new TextView(this);
+        chip.setText(text);
+        chip.setTextSize(12);
+        chip.setTypeface(Typeface.DEFAULT_BOLD);
+        chip.setTextColor(selected ? Color.BLACK : TEXT_PRIMARY);
+        chip.setBackgroundResource(selected ? R.drawable.bg_pill_green : R.drawable.bg_pill_dark);
+        chip.setPadding(dp(14), dp(7), dp(14), dp(7));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(6);
-        row.setLayoutParams(lp);
-        return row;
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = dp(8);
+        chip.setLayoutParams(lp);
+        chip.setOnClickListener(listener);
+        return chip;
     }
 
-    private EditText makeInput(String hint) {
-        EditText edit = new EditText(this);
-        edit.setSingleLine(true);
-        edit.setHint(hint);
-        edit.setHintTextColor(TEXT_SECONDARY);
-        edit.setTextColor(TEXT_PRIMARY);
-        edit.setTextSize(14);
-        edit.setPadding(dp(12), dp(10), dp(12), dp(10));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(BG_SURFACE);
-        bg.setCornerRadius(dp(8));
-        edit.setBackground(bg);
-        return edit;
-    }
-
-    private Button makePillButton(String text, boolean primary, View.OnClickListener listener) {
-        Button btn = new Button(this);
+    private TextView makePillAction(String text, boolean primary, View.OnClickListener listener) {
+        TextView btn = new TextView(this);
         btn.setText(text);
-        btn.setAllCaps(false);
+        btn.setGravity(Gravity.CENTER);
         btn.setTextSize(13);
         btn.setTypeface(Typeface.DEFAULT_BOLD);
         btn.setTextColor(primary ? Color.BLACK : TEXT_PRIMARY);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(primary ? ACCENT : BG_SURFACE);
-        bg.setCornerRadius(dp(18));
-        btn.setBackground(bg);
+        btn.setBackgroundResource(primary ? R.drawable.bg_pill_green : R.drawable.bg_pill_dark);
         btn.setOnClickListener(listener);
         return btn;
     }
 
-    private Button makeControlButton(String text, View.OnClickListener listener) {
-        Button btn = new Button(this);
-        btn.setText(text);
-        btn.setAllCaps(false);
-        btn.setTextSize(12);
-        btn.setTextColor(TEXT_PRIMARY);
-        btn.setBackgroundColor(Color.TRANSPARENT);
-        btn.setPadding(0, 0, 0, 0);
-        btn.setOnClickListener(listener);
-        return btn;
+    private void addPlayAllBanner(List<AudiusApi.Track> tracks, String label) {
+        TextView btn = makePillAction("Play " + label, true, v -> playQueue(tracks, 0));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        lp.bottomMargin = dp(10);
+        contentContainer.addView(btn, lp);
+    }
+
+    private void addSectionHeader(String text) {
+        TextView header = new TextView(this);
+        header.setText(text);
+        header.setTextColor(TEXT_PRIMARY);
+        header.setTextSize(18);
+        header.setTypeface(Typeface.DEFAULT_BOLD);
+        header.setPadding(0, dp(16), 0, dp(10));
+        contentContainer.addView(header);
     }
 
     private void addEmptyMessage(String text) {
@@ -1030,9 +1159,14 @@ public final class MainActivity extends Activity {
         msg.setText(text);
         msg.setTextColor(TEXT_SECONDARY);
         msg.setTextSize(14);
-        msg.setPadding(dp(8), dp(24), dp(8), dp(24));
+        msg.setPadding(dp(8), dp(28), dp(8), dp(28));
         msg.setGravity(Gravity.CENTER);
-        listContainer.addView(msg);
+        contentContainer.addView(msg);
+    }
+
+    private void hideKeyboard(View view) {
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.hideSoftInputFromWindow(view.getWindowToken(), 0);
     }
 
     private static String cacheKey(SpotifyExport.Track t) {
@@ -1041,13 +1175,20 @@ public final class MainActivity extends Activity {
 
     private static String formatMs(int ms) {
         int totalSec = Math.max(0, ms / 1000);
-        int min = totalSec / 60;
-        int sec = totalSec % 60;
-        return String.format(Locale.ROOT, "%d:%02d", min, sec);
+        return String.format(Locale.ROOT, "%d:%02d", totalSec / 60, totalSec % 60);
     }
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (nowPlayingOverlay.getVisibility() == View.VISIBLE) {
+            nowPlayingOverlay.setVisibility(View.GONE);
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override

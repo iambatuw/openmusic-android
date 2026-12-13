@@ -16,13 +16,13 @@ import java.util.concurrent.Executors;
 /** Loads and caches track artwork bitmaps asynchronously. */
 final class ArtworkLoader {
     private static final LruCache<String, Bitmap> CACHE = new LruCache<>(80);
-    private static final ExecutorService POOL = Executors.newFixedThreadPool(3);
+    private static final ExecutorService POOL = Executors.newFixedThreadPool(6);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     static void load(ImageView target, String url) {
         target.setTag(url);
         if (url == null || url.isEmpty()) {
-            target.setImageResource(android.R.drawable.ic_media_play);
+            target.setImageResource(R.drawable.ic_music_note);
             return;
         }
         Bitmap cached = CACHE.get(url);
@@ -30,7 +30,7 @@ final class ArtworkLoader {
             target.setImageBitmap(cached);
             return;
         }
-        target.setImageResource(android.R.drawable.ic_media_play);
+        target.setImageResource(R.drawable.ic_music_note);
         POOL.execute(() -> {
             HttpURLConnection conn = null;
             try {
