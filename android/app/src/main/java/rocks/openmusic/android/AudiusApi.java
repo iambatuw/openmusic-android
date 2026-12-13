@@ -103,7 +103,7 @@ final class AudiusApi {
     }
 
     static MatchResult findMatches(SpotifyExport.Track source) throws Exception {
-        String cleanTitle = cleanTitle(source.title);
+        String cleanTitle = NativeCore.safeCleanTitle(source.title);
         String cleanArtist = source.artist.trim();
         String expectedTitle = SpotifyExport.normalize(cleanTitle);
         String expectedArtist = SpotifyExport.normalize(cleanArtist);
@@ -112,19 +112,35 @@ final class AudiusApi {
         if (candidates.isEmpty() && !cleanTitle.equals(source.title.trim())) {
             candidates = load(source.title + " " + cleanArtist);
         }
+        Track best = null;
+        int bestScore = 0;
         for (Track candidate : candidates) {
-            String cTitle = SpotifyExport.normalize(cleanTitle(candidate.title));
-            String cArtist = SpotifyExport.normalize(candidate.artist);
-            if (cTitle.equals(expectedTitle)
-                    && (cArtist.equals(expectedArtist) || cArtist.contains(expectedArtist)
-                    || expectedArtist.contains(cArtist))) {
+            int rustScore = NativeCore.safeScoreMatch(
+                    source.title, source.artist, candidate.title, candidate.artist);
+            if (rustScore >= 90) {
                 return new MatchResult(candidate, candidates);
             }
+            if (rustScore > bestScore) {
+                bestScore = rustScore;
+                best = candidate;
+            }
+            if (rustScore < 0) {
+                String cTitle = SpotifyExport.normalize(fallbackCleanTitle(candidate.title));
+                String cArtist = SpotifyExport.normalize(candidate.artist);
+                if (cTitle.equals(expectedTitle)
+                        && (cArtist.equals(expectedArtist) || cArtist.contains(expectedArtist)
+                        || expectedArtist.contains(cArtist))) {
+                    return new MatchResult(candidate, candidates);
+                }
+            }
+        }
+        if (best != null && bestScore >= 85) {
+            return new MatchResult(best, candidates);
         }
         return new MatchResult(null, candidates);
     }
 
-    static String cleanTitle(String raw) {
+    static String fallbackCleanTitle(String raw) {
         if (raw == null) return "";
         return raw
                 .replaceAll("(?i)\\s*[(\\[](feat\\.?|ft\\.?|with|remaster(ed)?|official|audio|video|explicit|bonus|deluxe)[^)\\]]*[)\\]]", "")

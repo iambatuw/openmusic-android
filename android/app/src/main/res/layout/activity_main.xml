@@ -10,6 +10,7 @@
         android:id="@+id/mainShell"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:background="@drawable/bg_home_gradient"
         android:orientation="vertical">
 
         <!-- Top Header -->
@@ -296,7 +297,7 @@
         android:id="@+id/nowPlayingOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#121212"
+        android:background="@drawable/bg_now_playing"
         android:orientation="vertical"
         android:padding="20dp"
         android:visibility="gone"

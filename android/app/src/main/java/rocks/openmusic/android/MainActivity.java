@@ -110,7 +110,7 @@ public final class MainActivity extends Activity {
         public void onReceive(Context context, Intent intent) {
             String msg = intent.getStringExtra(PlaybackService.EXTRA_MESSAGE);
             if (msg != null && !msg.isEmpty()) {
-                headerBadge.setText(isPlayingNow ? "Playing" : "Ad-Free");
+                headerBadge.setText(isPlayingNow ? "Playing" : NativeCore.safeVersion() + " • Ad-Free");
             }
 
             String trackId = intent.getStringExtra(PlaybackService.EXTRA_TRACK_ID);
@@ -145,7 +145,7 @@ public final class MainActivity extends Activity {
             int playRes = isPlayingNow ? R.drawable.ic_pause : R.drawable.ic_play;
             miniPlayPause.setImageResource(playRes);
             npPlayPause.setImageResource(playRes);
-            headerBadge.setText(isPlayingNow ? "Playing" : "Ad-Free");
+            headerBadge.setText(isPlayingNow ? "Playing" : NativeCore.safeVersion() + " • Ad-Free");
 
             npShuffle.setColorFilter(shuffle ? ACCENT : TEXT_SECONDARY);
             npRepeat.setColorFilter(repeat == PlaybackService.REPEAT_OFF ? TEXT_SECONDARY : ACCENT);
@@ -187,6 +187,7 @@ public final class MainActivity extends Activity {
         setupPlayerControls();
 
         switchTab(Tab.HOME);
+        headerBadge.setText(NativeCore.safeVersion() + " • Ad-Free");
         loadTrending();
         loadSavedImport();
         sendPlaybackAction(PlaybackService.ACTION_REQUEST_STATE);
@@ -864,7 +865,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (current != requestId || isFinishing()) return;
                     searchResults = tracks;
-                    headerBadge.setText(isPlayingNow ? "Playing" : "Ad-Free");
+                    headerBadge.setText(isPlayingNow ? "Playing" : NativeCore.safeVersion() + " • Ad-Free");
                     if (currentTab == Tab.SEARCH) renderCurrentTab();
                 });
             } catch (Exception error) {
@@ -901,7 +902,7 @@ public final class MainActivity extends Activity {
             scanningMatches = false;
             runOnUiThread(() -> {
                 if (!isFinishing()) {
-                    headerBadge.setText(isPlayingNow ? "Playing" : "Ad-Free");
+                    headerBadge.setText(isPlayingNow ? "Playing" : NativeCore.safeVersion() + " • Ad-Free");
                     if (currentTab == Tab.IMPORT) renderImportList(getImportFilterText());
                 }
             });
@@ -925,7 +926,7 @@ public final class MainActivity extends Activity {
                 AudiusApi.MatchResult res = AudiusApi.findMatches(source);
                 runOnUiThread(() -> {
                     if (isFinishing()) return;
-                    headerBadge.setText(isPlayingNow ? "Playing" : "Ad-Free");
+                    headerBadge.setText(isPlayingNow ? "Playing" : NativeCore.safeVersion() + " • Ad-Free");
                     if (res.exact != null) {
                         matchedCache.put(cacheKey(source), res.exact);
                         playSingle(res.exact);
